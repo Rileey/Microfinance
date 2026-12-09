@@ -31,10 +31,16 @@ against a mock.
 | `migrations/001_ledger.sql` | Tables, the append-only trigger, the deferred debits-equal-credits constraint |
 | `migrations/002_system_accounts.sql` | The five system accounts and the `tier_limits` configuration |
 | `migrations/003_roles.sql` | Least-privilege roles; the application role cannot UPDATE or DELETE `ledger_entries` |
+| `migrations/004_webhooks.sql` | `virtual_accounts` and `webhook_events`, deduplicated on `(provider, event_id)` |
+| `migrations/005_webhook_retries.sql` | Retry backoff, so a failing event is not re-claimed in a loop |
 | `src/money/kobo.ts` | Integer kobo, parsing, `formatNaira` |
 | `src/ledger/postingRules.ts` | The posting rules from handoff §5.3, as data |
 | `src/ledger/ledgerService.ts` | `postTransaction` — the one function every money movement goes through |
 | `src/ledger/limits.ts` | Tier limit arithmetic, read from configuration |
+| `src/providers/types.ts` | Provider-agnostic ports; nothing above this file names a partner |
+| `src/webhooks/signature.ts` | HMAC verification over the raw body, constant-time |
+| `src/webhooks/receiver.ts` | Verify, store, acknowledge — no processing in the request path |
+| `src/workers/fundingWorker.ts` | Claims events, confirms with the partner, posts, handles suspense/held/retry |
 | `src/db/` | Pool, `withTransaction`, migration runner |
 
 The split follows `skills-main/code-structure`: this is the service layer, which
@@ -50,11 +56,11 @@ a transfer, credit an inflow — arrive in Phases 2–3 and call `postTransactio
 | Concurrency: 20 parallel purchases against a ₦1,000 balance | passing |
 | Idempotency: the same request twice posts once | passing |
 | Limits: single, daily and balance caps at the exact boundary | passing |
-| Webhooks: duplicate, out-of-order, unsigned, late | **blocked** — needs the Phase 2 webhook receiver |
+| Webhooks: duplicate, out-of-order, unsigned, late | passing |
 | Pending purchases: timeout stays pending, resolves on requery | **blocked** — needs the Phase 3 bills module |
 
-The two blocked tests are tracked as `QA_TEST_SPEC.md` Q-3.5 and Q-3.6. Phase 2
-is not complete until the webhook one passes.
+Six of seven. The last one is tracked as `QA_TEST_SPEC.md` Q-3.6 and belongs to
+Phase 3, so Phase 2's own test gate is met.
 
 ## Rules that are enforced, not documented
 
@@ -65,12 +71,33 @@ is not complete until the webhook one passes.
   caller cannot forget. Waiving it requires a named reason, which is written to
   the transaction's metadata.
 - Tier limits come from the `tier_limits` table, never from code.
+- An unsigned or tampered webhook is recorded and never processed.
+- The receiver writes one row and returns; all work happens in the worker.
+- A webhook is a hint: the worker confirms every inflow with the partner before
+  crediting, and credits the amount the partner confirms.
+- An inflow to an unknown account number goes to `suspense`, never to a guess.
+- A failing event backs off 1/5/15/60 minutes and then stops being claimed,
+  becoming dead-letter depth rather than an infinite retry.
+
+## Deviations from the spec, on purpose
+
+**No Redis or BullMQ yet.** The handoff picks Redis + BullMQ for the queue
+(§4). The worker instead claims straight from `webhook_events` with
+`FOR UPDATE SKIP LOCKED`, which is safe across any number of workers and needs
+no extra infrastructure to test. BullMQ can drive the same functions later
+without the logic changing. Flagged as a deviation, not a decision.
+
+**No HTTP layer yet.** `receiveWebhook` is a function, not a controller. A
+NestJS controller in Phase 1 calls it and maps the outcome to a status code;
+the rule that the request path does no work lives in the function, not the
+route.
 
 ## Open questions this code is waiting on
 
-- `B-12.8` — where a held credit sits, and how it is released. `postTransaction`
-  currently refuses a cap-breaching credit with `BALANCE_CAP_EXCEEDED`; the
-  caller decides, and the hold itself is not built.
+- `B-12.8` — where a held credit sits, and how it is released. A cap-breaching
+  inflow is detected, refused and kept as a `held` event so nothing is lost, and
+  it shows up in the ops queue. The release path is deliberately absent: a wrong
+  guess there is a wrong ledger, and handoff §1.3 makes that unrecoverable.
 - `A-9.3` — does an admin freeze stop credits as well as debits? Today it stops
   debits only, which is what handoff §7.4 says.
 - `B-12.10` — the full error-code list, so the API envelope can be finalised.
