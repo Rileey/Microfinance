@@ -33,6 +33,7 @@ against a mock.
 | `migrations/003_roles.sql` | Least-privilege roles; the application role cannot UPDATE or DELETE `ledger_entries` |
 | `migrations/004_webhooks.sql` | `virtual_accounts` and `webhook_events`, deduplicated on `(provider, event_id)` |
 | `migrations/005_webhook_retries.sql` | Retry backoff, so a failing event is not re-claimed in a loop |
+| `migrations/006_bills.sql` | `bill_orders`, the electricity token, and the requery schedule |
 | `src/money/kobo.ts` | Integer kobo, parsing, `formatNaira` |
 | `src/ledger/postingRules.ts` | The posting rules from handoff §5.3, as data |
 | `src/ledger/ledgerService.ts` | `postTransaction` — the one function every money movement goes through |
@@ -41,6 +42,8 @@ against a mock.
 | `src/webhooks/signature.ts` | HMAC verification over the raw body, constant-time |
 | `src/webhooks/receiver.ts` | Verify, store, acknowledge — no processing in the request path |
 | `src/workers/fundingWorker.ts` | Claims events, confirms with the partner, posts, handles suspense/held/retry |
+| `src/bills/purchase.ts` | Buying airtime, data, electricity, TV; turns a provider answer into ledger state |
+| `src/workers/billsRequeryWorker.ts` | Resolves pending purchases on the 1/5/15/60 back-off |
 | `src/db/` | Pool, `withTransaction`, migration runner |
 
 The split follows `skills-main/code-structure`: this is the service layer, which
@@ -57,10 +60,9 @@ a transfer, credit an inflow — arrive in Phases 2–3 and call `postTransactio
 | Idempotency: the same request twice posts once | passing |
 | Limits: single, daily and balance caps at the exact boundary | passing |
 | Webhooks: duplicate, out-of-order, unsigned, late | passing |
-| Pending purchases: timeout stays pending, resolves on requery | **blocked** — needs the Phase 3 bills module |
+| Pending purchases: timeout stays pending, resolves on requery | passing |
 
-Six of seven. The last one is tracked as `QA_TEST_SPEC.md` Q-3.6 and belongs to
-Phase 3, so Phase 2's own test gate is met.
+**All seven pass.** The handoff's §10.1 gate is met.
 
 ## Rules that are enforced, not documented
 
@@ -78,6 +80,13 @@ Phase 3, so Phase 2's own test gate is met.
 - An inflow to an unknown account number goes to `suspense`, never to a guess.
 - A failing event backs off 1/5/15/60 minutes and then stops being claimed,
   becoming dead-letter depth rather than an infinite retry.
+- A purchase debits the wallet and creates its pending row in one database
+  transaction, before the aggregator is called. There is always a row to
+  requery and always a debit to reverse.
+- A purchase is refunded only on confirmed failure. A timeout, a 5xx or an
+  explicit "processing" leaves it pending and schedules a requery.
+- Every requery uses the same `request_id`. A fresh one would ask about a
+  different purchase and could double-deliver.
 
 ## Deviations from the spec, on purpose
 
@@ -101,3 +110,8 @@ route.
 - `A-9.3` — does an admin freeze stop credits as well as debits? Today it stops
   debits only, which is what handoff §7.4 says.
 - `B-12.10` — the full error-code list, so the API envelope can be finalised.
+- `B-6.25` — what happens to a purchase the aggregator never resolves. After the
+  full back-off the requery stops and the purchase is left pending, debited, and
+  visible to ops via `stuckPendingPurchases`. No automatic refund: the choice is
+  between stranding a user's money and refunding something that may have been
+  delivered, and that is a compliance call.
