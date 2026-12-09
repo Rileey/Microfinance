@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+DevDocs
+skills-main
+.github
+*.log
+.DS_Store
+coverage/
+.worktrees/
+.claude/worktrees/

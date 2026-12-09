@@ -1,0 +1,67 @@
+# CI on every push (handoff 9.1 Phase 0 / DEVOPS D-5.1).
+# The ledger tests run against a real PostgreSQL, never a mock: the concurrency
+# test exists to prove SELECT ... FOR UPDATE and is meaningless without the real
+# engine (D-5.2 / QA Q-3.3).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wallet_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/wallet_test
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Apply migrations
+        run: npm run migrate
+
+      - name: Ledger and money tests
+        run: npm test
+
+      - name: Dependency audit
+        run: npm audit --audit-level=high
+
+  secrets:
+    # D-4.3: secret scanning that fails the build. A key in git history is a key
+    # that must be rotated.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
