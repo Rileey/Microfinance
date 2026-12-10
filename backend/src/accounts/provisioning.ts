@@ -34,12 +34,12 @@ export interface ProvisioningStatus {
 
 /** Queue the request. Idempotent: a second call adds no second row. */
 export async function requestVirtualAccount(
-  client: PoolClient, userId: string,
+  client: PoolClient, userId: string, originRequestId?: string | null,
 ): Promise<void> {
   await client.query(
-    `INSERT INTO virtual_account_requests (user_id, request_id)
-     VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING`,
-    [userId, `VA-${randomUUID()}`]);
+    `INSERT INTO virtual_account_requests (user_id, request_id, origin_request_id)
+     VALUES ($1, $2, $3) ON CONFLICT (user_id) DO NOTHING`,
+    [userId, `VA-${randomUUID()}`, originRequestId ?? null]);
 }
 
 export async function provisioningStatus(

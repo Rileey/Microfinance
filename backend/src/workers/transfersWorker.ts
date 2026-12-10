@@ -27,6 +27,13 @@ export interface DispatchReport {
   readonly orderId: string;
   readonly outcome: "confirmed" | "reversed" | "pending" | "blocked" | "skipped";
   readonly reason?: string | undefined;
+  /**
+   * The HTTP request that started this journey, from the order row (B-8.17).
+   * The worker logs it so one grep covers the request that accepted the money
+   * and the job, minutes later, that finished it. Null when nothing external
+   * started it.
+   */
+  readonly originRequestId?: string | null | undefined;
 }
 
 /**
@@ -43,20 +50,20 @@ export async function runCoolingOffDispatcher(
   const reports: DispatchReport[] = [];
 
   const due = await withTransaction(async (client) => {
-    const { rows } = await client.query<{ id: string }>(
-      `SELECT id FROM transfer_orders
+    const { rows } = await client.query<{ id: string; origin_request_id: string | null }>(
+      `SELECT id, origin_request_id FROM transfer_orders
         WHERE state = 'cooling_off' AND dispatch_after <= now()
         ORDER BY dispatch_after
         LIMIT $1`, [limit]);
-    return rows.map((r) => r.id);
+    return rows;
   });
 
-  for (const orderId of due) {
+  for (const { id: orderId, origin_request_id: originRequestId } of due) {
     try {
       const outcome = await dispatchHeldOrder(provider, orderId);
       if (!outcome) {
         // Cancelled, or claimed by another worker between the two queries.
-        reports.push({ orderId, outcome: "skipped" });
+        reports.push({ orderId, outcome: "skipped", originRequestId });
         continue;
       }
       reports.push({
@@ -64,6 +71,7 @@ export async function runCoolingOffDispatcher(
         outcome: outcome.state === "confirmed" ? "confirmed"
                : outcome.state === "reversed" ? "reversed" : "pending",
         reason: outcome.reason,
+        originRequestId,
       });
     } catch (error) {
       // A frozen account, an emptied wallet or a tier limit. The order is left
@@ -72,7 +80,7 @@ export async function runCoolingOffDispatcher(
       await withTransaction((client) => client.query(
         `UPDATE transfer_orders SET last_error = $2 WHERE id = $1`,
         [orderId, `${error.code}: ${error.message}`]));
-      reports.push({ orderId, outcome: "blocked", reason: error.code });
+      reports.push({ orderId, outcome: "blocked", reason: error.code, originRequestId });
     }
   }
 
@@ -87,6 +95,13 @@ export interface TransferRequeryReport {
   readonly attempts: number;
   readonly outcome: "confirmed" | "reversed" | "pending" | "exhausted";
   readonly reason?: string | undefined;
+  /**
+   * The HTTP request that started this journey, from the order row (B-8.17).
+   * The worker logs it so one grep covers the request that accepted the money
+   * and the job, minutes later, that finished it. Null when nothing external
+   * started it.
+   */
+  readonly originRequestId?: string | null | undefined;
 }
 
 /**
@@ -118,6 +133,7 @@ export async function runTransfersRequeryWorker(
         orderId: order.id, requestId: order.request_id!, attempts: order.attempts,
         outcome: "exhausted",
         reason: "partner never confirmed; escalated to ops",
+        originRequestId: order.origin_request_id,
       });
       continue;
     }
@@ -148,6 +164,7 @@ export async function runTransfersRequeryWorker(
       orderId: order.id, requestId: order.request_id!, attempts: order.attempts + 1,
       outcome,
       reason: result.status === "successful" ? undefined : result.reason,
+      originRequestId: order.origin_request_id,
     });
   }
 
@@ -160,7 +177,8 @@ async function claimDueOrder(
   const { rows } = await client.query<OrderRow>(
     `SELECT id, user_id, transaction_id, state::text AS state, amount_kobo,
             bank_code, account_number, account_name, narration, request_id,
-            idempotency_key, attempts, dispatch_after, last_error
+            idempotency_key, attempts, dispatch_after, last_error,
+            origin_request_id
        FROM transfer_orders
       WHERE state = 'dispatched'
         AND resolved_at IS NULL

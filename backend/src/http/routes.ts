@@ -185,6 +185,7 @@ export function buildRouter(deps: Dependencies): Router {
           firstName: str(context, "firstName", 100),
           lastName: str(context, "lastName", 100),
           dateOfBirth: str(context, "dateOfBirth", 30),
+          originRequestId: context.requestId,
         }, {
           purpose: "identity verification for a tier 1 wallet",
           lawfulBasis: "legal obligation (CBN KYC) and contract performance",
@@ -214,7 +215,7 @@ export function buildRouter(deps: Dependencies): Router {
         // B-6.8: lets a user whose provisioning failed ask again, without
         // anything about their tier changing.
         const me = session(context);
-        await requestVirtualAccount(client, me.userId);
+        await requestVirtualAccount(client, me.userId, context.requestId);
         return { status: 202, body: await provisioningStatus(client, me.userId) ?? {} };
       },
     },
@@ -314,6 +315,9 @@ export function buildRouter(deps: Dependencies): Router {
             // From the session, never the body: a client that could name its
             // own device could name a trusted one (B-7.5).
             deviceId: me.deviceId,
+            // B-8.17: the requery worker that finishes this purchase logs the
+            // request that started it.
+            originRequestId: context.requestId,
           }),
         };
       },
@@ -350,6 +354,7 @@ export function buildRouter(deps: Dependencies): Router {
             narration: optionalStr(context, "narration"),
             pin: str(context, "pin", 10),
             deviceId: me.deviceId,
+            originRequestId: context.requestId,
           }),
         };
       },
@@ -398,6 +403,7 @@ export function buildRouter(deps: Dependencies): Router {
           // The bytes as sent: see RequestContext.rawBody (B-5.1).
           rawBody: context.rawBody,
           signature: Array.isArray(signature) ? signature[0]! : signature ?? "",
+          requestId: context.requestId,
         });
         // A duplicate acknowledges 200: anything else only makes the provider
         // retry something already stored (B-5.2).

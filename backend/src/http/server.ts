@@ -12,10 +12,53 @@ import { runBillsRequeryWorker } from "../workers/billsRequeryWorker.ts";
 import { runFundingWorker, runInflowRequerySweep } from "../workers/fundingWorker.ts";
 import { runCoolingOffDispatcher, runTransfersRequeryWorker } from "../workers/transfersWorker.ts";
 import { ensureYesterdayReconciled } from "../reconciliation/daily.ts";
+import { logger, type Logger } from "../observability/logger.ts";
 import { buildRouter, type Dependencies } from "./routes.ts";
 
-export function createApiServer(deps: Dependencies): Server {
+/**
+ * One line per job run, and one per item it touched. Spec: B-8.17, D-7.9.
+ *
+ * Every worker returns a report array and logs nothing itself, so the logging
+ * decision is made once, here, rather than in five jobs that would drift
+ * apart. An item's report carries `originRequestId` -- the HTTP request that
+ * started the journey (migration 015) -- which is what makes a grep for one
+ * request id return both the acceptance and this, minutes later.
+ *
+ * A tick that did nothing logs at debug: at five seconds, info would be
+ * seventeen thousand lines a day saying the queue was empty.
+ */
+function logWork(job: string, result: unknown, durationMs: number): void {
+  const items = Array.isArray(result) ? result : [];
+
+  logger[items.length > 0 ? "info" : "debug"]("worker.run", {
+    job, processed: items.length, duration_ms: durationMs,
+  });
+
+  for (const item of items) {
+    if (typeof item !== "object" || item === null) continue;
+    logger.info("worker.item", { job, ...snakeKeys(item as Record<string, unknown>) });
+  }
+}
+
+/**
+ * Report objects are camelCase because they are TypeScript; log fields are
+ * snake_case because they are queried by whoever is on call at 3am. Converted
+ * here rather than renaming every report field, so the reports stay idiomatic
+ * for their callers and the logs stay consistent for their readers.
+ */
+function snakeKeys(fields: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    out[key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)] = value;
+  }
+  return out;
+}
+
+export function createApiServer(deps: Dependencies, log: Logger = logger): Server {
   const router = buildRouter(deps);
+  // Injectable for the same reason the providers are: a test asserts on what
+  // was logged (D-7.10, D-7.11) rather than on stdout.
+  router.log = log;
   return createServer((request, response) => {
     // dispatch renders every error itself; this catch exists only so a bug in
     // the renderer cannot take the process down with an unhandled rejection.
@@ -46,9 +89,12 @@ export function startWorkers(deps: Dependencies, onError: (e: unknown) => void):
   const every = (seconds: number, name: string, job: () => Promise<unknown>): void => {
     const timer = setInterval(() => {
       if (stopping) return;
+      const started = Date.now();
       // Tracked so stop() can wait: killing a process mid-job is safe (every
       // job is transactional) but waiting makes shutdown logs readable.
-      const attempt = job().then(() => undefined, (error: unknown) => {
+      const attempt = job().then((result) => {
+        logWork(name, result, Date.now() - started);
+      }, (error: unknown) => {
         onError(new Error(`worker ${name} failed`, { cause: error }));
       });
       running.add(attempt);

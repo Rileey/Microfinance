@@ -28,6 +28,11 @@ export async function resetDatabase(): Promise<void> {
   // (B-4.2), and wallet_app is not granted TRUNCATE either.
   await getPool().query(
     `TRUNCATE ledger_entries, idempotency_records, transactions, credentials, users CASCADE`);
+  // Not reached by the CASCADE above: an OTP challenge is keyed by phone and
+  // IP, not by a user that exists yet. Left behind, yesterday's run counts
+  // against today's per-IP limit (B-6.1, twenty an hour from 127.0.0.1) and
+  // fails tests that have nothing to do with rate limiting.
+  await getPool().query(`TRUNCATE otp_challenges`);
   await getPool().query(
     `DELETE FROM ledger_accounts WHERE owner_type = 'user'`);
   await getPool().query(`UPDATE ledger_accounts SET cached_balance_kobo = 0`);

@@ -31,6 +31,9 @@ export interface IdentitySubmission {
   readonly lastName: string;
   /** ISO date, as the user typed it. */
   readonly dateOfBirth: string;
+  /** The HTTP request this came in on, carried onto the provisioning row so
+   *  the worker that creates the account names it too (B-8.17). */
+  readonly originRequestId?: string | null | undefined;
 }
 
 export interface ConsentContext {
@@ -119,7 +122,8 @@ export async function submitIdentity(
        submission.dateOfBirth]);
     // B-6.5 / B-6.8: queued, not called. The tier is already granted, so a
     // partner outage delays the account number without un-verifying the user.
-    await requestVirtualAccount(client, submission.userId);
+    await requestVirtualAccount(client, submission.userId,
+                                submission.originRequestId ?? null);
   });
 
   return { verified: true, tier: 1 };

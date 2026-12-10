@@ -23,6 +23,13 @@ export interface RequeryReport {
   readonly attempts: number;
   readonly outcome: "successful" | "failed" | "pending" | "exhausted";
   readonly reason?: string | undefined;
+  /**
+   * The HTTP request that started this journey, from the order row (B-8.17).
+   * The worker logs it so one grep covers the request that accepted the money
+   * and the job, minutes later, that finished it. Null when nothing external
+   * started it.
+   */
+  readonly originRequestId?: string | null | undefined;
 }
 
 /**
@@ -51,6 +58,7 @@ export async function runBillsRequeryWorker(
         transactionId: claimed.transactionId, requestId: claimed.requestId,
         attempts: claimed.attempts, outcome: "exhausted",
         reason: "aggregator never confirmed; escalated to ops (B-6.25)",
+        originRequestId: claimed.originRequestId,
       });
       continue;
     }
@@ -88,6 +96,7 @@ export async function runBillsRequeryWorker(
       attempts: claimed.attempts + 1,
       outcome: outcome === "pending" ? "pending" : outcome,
       reason: result.status === "successful" ? undefined : result.reason,
+      originRequestId: claimed.originRequestId,
     });
   }
 
@@ -100,6 +109,7 @@ interface ClaimedOrder {
   userId: string;
   amountKobo: string;
   attempts: number;
+  originRequestId: string | null;
 }
 
 async function claimDueOrder(
@@ -107,9 +117,10 @@ async function claimDueOrder(
 ): Promise<ClaimedOrder | null> {
   const { rows } = await client.query<{
     transaction_id: string; request_id: string; user_id: string;
-    amount_kobo: string; attempts: number;
+    amount_kobo: string; attempts: number; origin_request_id: string | null;
   }>(
-    `SELECT o.transaction_id, o.request_id, t.user_id, t.amount_kobo, o.attempts
+    `SELECT o.transaction_id, o.request_id, t.user_id, t.amount_kobo, o.attempts,
+            o.origin_request_id
        FROM bill_orders o
        JOIN transactions t ON t.id = o.transaction_id
       WHERE o.resolved_at IS NULL
@@ -126,6 +137,7 @@ async function claimDueOrder(
   return {
     transactionId: row.transaction_id, requestId: row.request_id,
     userId: row.user_id, amountKobo: row.amount_kobo, attempts: row.attempts,
+    originRequestId: row.origin_request_id,
   };
 }
 

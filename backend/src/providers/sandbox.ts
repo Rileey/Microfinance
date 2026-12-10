@@ -398,8 +398,16 @@ export function sandboxProviders(webhookSecret: string): SandboxProviders {
     name: "sandbox",
     revealsCode: true,
     async send(phone: string, code: string): Promise<void> {
-      // The only place a code is ever printed. revealsCode marks it so nothing
-      // mistakes this for a delivery channel.
+      // The only place a code is ever printed, and the one sink in this system
+      // that holds a secret on purpose: the verification journeys read the OTP
+      // from here because there is no SMS to receive.
+      //
+      // It is deliberately `console.log` and not the structured logger. B-8.5
+      // and D-7.10 are checked by grepping the structured lines -- the JSON
+      // ones -- and the logger redacts every one of them, so the rule holds
+      // where it is enforced. This line is plain text, outside that sink, and
+      // it cannot exist in production: sandboxProviders refuses to be
+      // constructed when NODE_ENV is production.
       console.log(`[sandbox sms] ${phone}: ${code}`);
     },
   };

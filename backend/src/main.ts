@@ -8,6 +8,7 @@
  * in production is worse than a process that will not boot.
  */
 import { closePool } from "./db/pool.ts";
+import { logger } from "./observability/logger.ts";
 import { createApiServer, startWorkers } from "./http/server.ts";
 import { sandboxProviders } from "./providers/sandbox.ts";
 import type { Dependencies } from "./http/routes.ts";
@@ -44,19 +45,24 @@ async function main(): Promise<void> {
   const deps = buildDependencies();
   const port = Number(process.env.PORT ?? 3000);
 
-  const log = (error: unknown): void => { console.error(error); };
+  // Every worker failure lands here: one event name, so D-7.10's alerting has
+  // a single thing to count (B-8.16).
+  const log = (error: unknown): void => { logger.error("worker.failed", { error }); };
   const server = createApiServer(deps);
   const workers = startWorkers(deps, log);
 
   await new Promise<void>((resolve) => server.listen(port, resolve));
-  console.log(`listening on ${port}`);
+  logger.info("process.listening", { port, provider_mode: process.env.PROVIDER_MODE });
 
   const shutdown = (signal: string): void => {
-    console.log(`${signal}: draining`);
+    logger.info("process.draining", { signal });
     // In-flight requests finish; each is one transaction, so nothing is left
     // half-posted either way.
     server.close(() => {
-      void workers.stop().then(closePool).then(() => process.exit(0));
+      void workers.stop().then(closePool).then(() => {
+        logger.info("process.stopped", { signal });
+        process.exit(0);
+      });
     });
   };
   process.on("SIGTERM", () => { shutdown("SIGTERM"); });

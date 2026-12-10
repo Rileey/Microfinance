@@ -47,6 +47,13 @@ export interface TransferCommand {
   readonly deviceId?: string | null | undefined;
   /** B-6.27 / B-7.3. */
   readonly pin: string;
+  /**
+   * The id of the HTTP request accepting this transfer, stored on the order so
+   * the worker that dispatches or requeries it later can name the request that
+   * started the journey (B-8.17, D-7.9). Absent when nothing started it from
+   * outside -- a test, or a job enqueuing work for another job.
+   */
+  readonly originRequestId?: string | null | undefined;
 }
 
 export interface TransferOutcome {
@@ -431,11 +438,12 @@ export interface OrderRow {
   attempts: number;
   dispatch_after: Date | null;
   last_error: string | null;
+  origin_request_id: string | null;
 }
 
 const ORDER_COLUMNS = `id, user_id, transaction_id, device_id, state::text AS state,
   amount_kobo, bank_code, account_number, account_name, narration, request_id,
-  idempotency_key, attempts, dispatch_after, last_error`;
+  idempotency_key, attempts, dispatch_after, last_error, origin_request_id`;
 
 async function insertOrder(
   client: PoolClient,
@@ -454,8 +462,8 @@ async function insertOrder(
     `INSERT INTO transfer_orders
        (user_id, transaction_id, state, amount_kobo, bank_code, account_number,
         account_name, narration, request_id, idempotency_key, provider,
-        device_id, dispatch_after, next_requery_at)
-     VALUES ($1, $2, $3::transfer_state, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+        device_id, origin_request_id, dispatch_after, next_requery_at)
+     VALUES ($1, $2, $3::transfer_state, $4, $5, $6, $7, $8, $9, $10, $11, $12, $15,
              CASE WHEN $13::int IS NULL THEN NULL
                   ELSE now() + ($13 || ' minutes')::interval END,
              -- A dispatched order is made requeryable straight away, so a crash
@@ -471,7 +479,8 @@ async function insertOrder(
      // the partner is never called twice with the same reference by accident.
      opts.requestId ?? `HELD-${randomUUID()}`,
      command.idempotencyKey, opts.provider ?? null, opts.deviceId ?? null,
-     opts.dispatchAfterMinutes ?? null, requeryDelayMinutes(0)]);
+     opts.dispatchAfterMinutes ?? null, requeryDelayMinutes(0),
+     command.originRequestId ?? null]);
   return rows[0]!;
 }
 

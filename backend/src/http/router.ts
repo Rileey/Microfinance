@@ -20,6 +20,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PoolClient } from "pg";
 import { authenticate, type Authenticated } from "../auth/tokens.ts";
 import { withTransaction } from "../db/pool.ts";
+import { logger, type Logger } from "../observability/logger.ts";
 import { BadRequest, renderError } from "./envelope.ts";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -70,9 +71,17 @@ interface Compiled extends Route {
 
 export class Router {
   private readonly routes: Compiled[] = [];
-  /** Where unexpected errors go. Replaceable, so tests stay quiet. */
+  /**
+   * The log. Replaceable, so a test can read what was written -- and so the
+   * process logger is the only thing that touches stdout (B-8.17).
+   */
+  log: Logger = logger;
+  /**
+   * Where unexpected errors go. Replaceable, so tests stay quiet. The default
+   * is the structured log, at error level, with the request id on the line.
+   */
   onError: (requestId: string, error: unknown) => void = (requestId, error) => {
-    console.error(`[${requestId}]`, error);
+    this.log.error("http.unhandled", { request_id: requestId, error });
   };
 
   add(...routes: Route[]): this {
@@ -84,7 +93,31 @@ export class Router {
 
   async dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const requestId = randomUUID();
+    const started = Date.now();
     response.setHeader("x-request-id", requestId);
+    let userId: string | undefined;
+
+    /**
+     * The access log. One line per request, after the reply is written.
+     *
+     * D-7.11: no body, and no query string -- not even on a GET. A body on
+     * these endpoints is a PIN or a BVN, and a query string is where an
+     * identity field ends up when someone takes a shortcut (ADMIN A-1.8 bans
+     * PII in URLs for the same reason). The path is logged with its parameters
+     * still in it, which is how an account id gets in; that is a uuid of ours,
+     * not the user's data.
+     */
+    const access = (status: number, errorCode?: string): void => {
+      this.log.info("http.request", {
+        request_id: requestId,
+        method: request.method ?? "GET",
+        path: new URL(request.url ?? "/", "http://localhost").pathname,
+        status,
+        duration_ms: Date.now() - started,
+        ...(userId === undefined ? {} : { user_id: userId }),
+        ...(errorCode === undefined ? {} : { error_code: errorCode }),
+      });
+    };
 
     try {
       const url = new URL(request.url ?? "/", "http://localhost");
@@ -94,6 +127,7 @@ export class Router {
         send(response, 404, {
           error: { code: "NOT_FOUND", message: "no such endpoint" },
         });
+        access(404, "NOT_FOUND");
         return;
       }
 
@@ -111,6 +145,7 @@ export class Router {
         const session = matched.route.auth
           ? await authenticate(client, bearer(request))
           : undefined;
+        userId = session?.userId;
 
         return matched.route.handle({
           requestId,
@@ -128,10 +163,12 @@ export class Router {
       });
 
       send(response, result.status ?? 200, result.body ?? {});
+      access(result.status ?? 200);
     } catch (error) {
       const rendered = renderError(error, requestId);
       if (rendered.internal !== undefined) this.onError(requestId, rendered.internal);
       send(response, rendered.status, rendered.body);
+      access(rendered.status, errorCodeOf(rendered.body));
     }
   }
 
@@ -154,6 +191,12 @@ export class Router {
     }
     return null;
   }
+}
+
+/** The envelope's code, for the access line. Shape per B-6.59. */
+function errorCodeOf(body: unknown): string | undefined {
+  const code = (body as { error?: { code?: unknown } } | undefined)?.error?.code;
+  return typeof code === "string" ? code : undefined;
 }
 
 function send(response: ServerResponse, status: number, body: unknown): void {

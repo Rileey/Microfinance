@@ -34,6 +34,9 @@ export interface PurchaseCommand {
   readonly pin: string;
   /** The device making the request, from the session (B-7.5). */
   readonly deviceId?: string | null | undefined;
+  /** The HTTP request this purchase came in on, for the requery worker's
+   * logs: one grep then covers both halves of the journey (B-8.17, D-7.9). */
+  readonly originRequestId?: string | null | undefined;
 }
 
 export interface PurchaseOutcome {
@@ -89,11 +92,12 @@ export async function buyBill(
         // otherwise leave a debited purchase that no worker ever looks at.
         `INSERT INTO bill_orders
            (transaction_id, service, biller, customer_ref, request_id,
-            next_requery_at)
-         VALUES ($1, $2::bill_service, $3, $4, $5,
+            origin_request_id, next_requery_at)
+         VALUES ($1, $2::bill_service, $3, $4, $5, $7,
                  now() + ($6 || ' minutes')::interval)`,
         [posted.transactionId, command.service, command.biller,
-         command.customerRef, requestId, requeryDelayMinutes(0)]);
+         command.customerRef, requestId, requeryDelayMinutes(0),
+         command.originRequestId ?? null]);
     }
     return posted;
   });

@@ -19,6 +19,9 @@ export interface RawWebhook {
   /** The body exactly as received. Not a re-serialised object -- see signature.ts. */
   readonly rawBody: string;
   readonly signature: string | undefined;
+  /** The id of the HTTP request that delivered it, kept on the row so the
+   *  funding worker's lines name the delivery they came from (B-8.17). */
+  readonly requestId?: string | null | undefined;
 }
 
 export type ReceiveOutcome =
@@ -52,10 +55,12 @@ export async function receiveWebhook(
     // handoff 7.3: reject unsigned events. Stored anyway -- a burst of bad
     // signatures is something ops needs to see, and it must never be processed.
     await client.query(
-      `INSERT INTO webhook_events (provider, event_id, payload, signature_valid, status)
-       VALUES ($1, $2, $3, false, 'rejected')
+      `INSERT INTO webhook_events
+         (provider, event_id, payload, signature_valid, status, origin_request_id)
+       VALUES ($1, $2, $3, false, 'rejected', $4)
        ON CONFLICT (provider, event_id) DO NOTHING`,
-      [provider.name, eventId ?? `unsigned-${Date.now()}`, JSON.stringify(payload)]);
+      [provider.name, eventId ?? `unsigned-${Date.now()}`, JSON.stringify(payload),
+       raw.requestId ?? null]);
     return { outcome: "rejected", reason: "bad_signature" };
   }
 
@@ -66,11 +71,13 @@ export async function receiveWebhook(
   // B-4.3: the unique index is the dedupe mechanism. DO NOTHING plus a second
   // read tells us which of the two we had, without a race.
   const inserted = await client.query<{ id: string }>(
-    `INSERT INTO webhook_events (provider, event_id, payload, signature_valid, status, occurred_at)
-     VALUES ($1, $2, $3, true, 'received', $4)
+    `INSERT INTO webhook_events
+       (provider, event_id, payload, signature_valid, status, occurred_at, origin_request_id)
+     VALUES ($1, $2, $3, true, 'received', $4, $5)
      ON CONFLICT (provider, event_id) DO NOTHING
      RETURNING id`,
-    [provider.name, eventId, JSON.stringify(payload), inflow?.occurredAt ?? null]);
+    [provider.name, eventId, JSON.stringify(payload), inflow?.occurredAt ?? null,
+     raw.requestId ?? null]);
 
   const row = inserted.rows[0];
   if (row) return { outcome: "accepted", eventRowId: row.id, eventId };

@@ -13,6 +13,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { after, before, describe, it } from "node:test";
 import { createApiServer } from "../src/http/server.ts";
+import { createLogger } from "../src/observability/logger.ts";
 import { closePool } from "../src/db/pool.ts";
 import { FakeAccountsProvider, SECRET } from "./fakeProvider.ts";
 import { FakeBillsProvider } from "./fakeBills.ts";
@@ -31,6 +32,32 @@ const sms = new FakeOtpSender();
 
 let server: Server;
 let base = "";
+
+/**
+ * Everything the server logged, so D-7.10 and D-7.11 can be asserted on the
+ * real sink rather than on a redaction unit test (which test/logger.test.ts
+ * already covers). `LOG_LEVEL` has to be set: the process logger is silent
+ * under NODE_ENV=test.
+ */
+const logged: Record<string, unknown>[] = [];
+process.env.LOG_LEVEL = "debug";
+const recordingLogger = createLogger((line) => {
+  logged.push(JSON.parse(line) as Record<string, unknown>);
+});
+const linesFor = (requestId: string | null): Record<string, unknown>[] =>
+  logged.filter((line) => line.request_id === requestId);
+
+/**
+ * One signed-in user, shared by the logging tests below. Signing up once per
+ * test would spend the per-IP OTP budget (B-6.1: twenty an hour), and every
+ * test here comes from 127.0.0.1 -- so the rate limiter, doing its job, would
+ * fail tests that have nothing to do with it.
+ */
+let logUser: Promise<{ userId: string; token: string }> | undefined;
+const sharedUser = (): Promise<{ userId: string; token: string }> => {
+  logUser ??= signUp("+2348030000021");
+  return logUser;
+};
 
 interface Reply {
   readonly status: number;
@@ -93,7 +120,7 @@ describe("the HTTP layer", () => {
     server = createApiServer({
       accounts, bills, transfers, identity, sms,
       privacyPolicyVersion: "2026-01-01",
-    });
+    }, recordingLogger);
     // Errors are asserted on through the responses; printing them as well
     // just makes a passing run look broken.
     server.on("request", () => {});
@@ -275,8 +302,11 @@ describe("the HTTP layer", () => {
       assert.equal(rejected.body.outcome, "rejected");
     });
 
-  it("turns an unexpected throw into a bare 500 with a reference (B-8.5)",
+  it("keeps a provider's secret out of both the response and the log (B-8.5, D-7.10)",
     async () => {
+      // Both sinks in one test: the same throw has to be absent from what the
+      // client reads and scrubbed in what the operator reads, and splitting
+      // that into two tests meant stubbing the same provider twice.
       const { token } = await signUp("+2348030000008");
       // A provider that throws something with a secret in it.
       identity.failing = false;
@@ -297,8 +327,71 @@ describe("the HTTP layer", () => {
         const serialised = JSON.stringify(reply.body);
         assert.ok(!serialised.includes("hunter2"), "a secret crossed the boundary");
         assert.ok(!serialised.includes("db.internal"));
+
+        // D-7.10: the cause *is* logged -- that is what the B-8.5 channel is
+        // for -- with the credential taken out of it, and the BVN that was in
+        // the request body nowhere at all.
+        const written = JSON.stringify(linesFor(reply.headers.get("x-request-id")));
+        assert.ok(!written.includes("hunter2"), `a secret was logged: ${written}`);
+        assert.ok(!written.includes("22112348901"), "a BVN was logged");
       } finally {
         identity.lookup = original;
       }
+    });
+  // ---- the access log: B-8.17, D-7.9, D-7.10, D-7.11 --------------------
+
+  it("logs one access line per request, with the id the caller was given",
+    async () => {
+      const reply = await call("GET", "/nope");
+      const id = reply.headers.get("x-request-id");
+
+      const access = linesFor(id).filter((line) => line.event === "http.request");
+      assert.equal(access.length, 1, "expected exactly one access line");
+      assert.equal(access[0]!.method, "GET");
+      assert.equal(access[0]!.path, "/nope");
+      assert.equal(access[0]!.status, 404);
+      assert.equal(access[0]!.error_code, "NOT_FOUND");
+      assert.equal(typeof access[0]!.duration_ms, "number");
+    });
+
+  it("names the authenticated user on the access line, for a money journey",
+    async () => {
+      const { token, userId } = await sharedUser();
+      const reply = await call("GET", "/wallet", { token });
+
+      const access = linesFor(reply.headers.get("x-request-id"))
+        .find((line) => line.event === "http.request");
+      assert.equal(access?.user_id, userId);
+      assert.equal(access?.status, 200);
+    });
+
+  it("D-7.11: the access log captures no body and no query string",
+    async () => {
+      const { token } = await sharedUser();
+      // A PIN and a BVN in the body, and an identity field in the query
+      // string, which is the thing ADMIN A-1.8 bans and D-7.11 repeats.
+      const reply = await call("POST", "/transfers", {
+        token, key: randomUUID(),
+        body: {
+          bankCode: "058", accountNumber: "0123456789",
+          amountKobo: 50_000, enquiryId: "none", pin: "1357",
+          narration: "bvn 22112348901",
+        },
+      });
+      // It fails (no name enquiry); what it logged is the point.
+      assert.ok(reply.status >= 400);
+
+      const id = reply.headers.get("x-request-id");
+      const written = JSON.stringify(linesFor(id));
+      assert.ok(!written.includes("1357"), `a PIN was logged: ${written}`);
+      assert.ok(!written.includes("22112348901"), `a BVN was logged: ${written}`);
+      assert.ok(!written.includes("0123456789"), `an account number was logged: ${written}`);
+      assert.ok(!written.includes("narration"));
+
+      const search = await call("GET", "/transactions?phone=%2B2348030000021", { token });
+      const lines = linesFor(search.headers.get("x-request-id"));
+      const paths = lines.map((line) => line.path);
+      assert.deepEqual(paths.filter(Boolean), ["/transactions"]);
+      assert.ok(!JSON.stringify(lines).includes("2348030000021"));
     });
 });

@@ -100,6 +100,8 @@ against a mock.
 | `src/providers/sandbox.ts` | Deterministic stand-ins for every partner; refuses to exist in production |
 | `src/reconciliation/daily.ts` | The partner and aggregator runs, the break kinds, the ops queue |
 | `src/cli/reconcile.ts` | `npm run reconcile [-- YYYY-MM-DD]` — one day, printed, exit 1 on breaks |
+| `src/observability/logger.ts` | One JSON line per event, with a request id that reaches the workers |
+| `src/observability/redact.ts` | The redaction layer every log field goes through; no call site opts out |
 | `src/main.ts` | Entry point: required configuration, listen, drain on a signal |
 | `src/db/` | Pool, `withTransaction`, migration runner |
 
