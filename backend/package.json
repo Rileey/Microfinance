@@ -8,9 +8,11 @@
   },
   "scripts": {
     "migrate": "node src/db/migrate.ts",
-    "test": "node --test --test-concurrency=1 --test-reporter=spec \"test/**/*.test.ts\"",
+    "test": "NODE_ENV=test node --test --test-concurrency=1 --test-reporter=spec \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
-    "verify": "npm run typecheck && npm run migrate && npm run test"
+    "verify": "npm run typecheck && npm run migrate && npm run test",
+    "start": "node src/main.ts",
+    "start:sandbox": "PROVIDER_MODE=sandbox node src/main.ts"
   },
   "dependencies": {
     "pg": "^8.13.1"
