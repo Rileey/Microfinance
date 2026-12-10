@@ -78,6 +78,11 @@ train. Component and flow tests arrive with the screens that need them
 screen. Dev bundling is lazy, so a running Metro proves nothing about a route
 nobody has opened yet.
 
+Node resolves the app's extensionless imports through `scripts/ts-resolver.mjs`,
+a ~20-line hook. Metro requires `./foo` and Node requires `./foo.ts`; writing
+one style in the files tests touch and another in the rest is the sort of split
+that quietly decides which code gets tested.
+
 ## Layout
 
 | Path | What lives there |
@@ -92,6 +97,8 @@ nobody has opened yet.
 | `src/auth/sessionManager.ts` | The session rules: one refresh per 401, never a loop. |
 | `src/auth/session.ts` | That manager, given the Keychain and the real endpoint. |
 | `src/hooks/useRequest.ts` | Loading, error and retry, once, for every screen. |
+| `src/payments/intent.ts` | One payment, and its idempotency key. |
+| `src/payments/submit.ts` | What a PIN submission means. The money rules live here. |
 | `src/components/` | The shared pieces screens are assembled from. |
 | `src/app/` | Routes. Every file here is a screen; `_layout.tsx` files are navigators. |
 
@@ -121,13 +128,35 @@ Nothing outside `src/app/` imports from `expo-router`, and nothing outside
 - **A credential is never stored.** The app keeps the session the server
   returned, not the password or the PIN that earned it (`M-4.3`).
 
+## The money flows
+
+All four — airtime and data, electricity, cable TV, transfer — end at the same
+confirm-and-PIN screen (`/confirm`) and the same result screen (`/result`).
+That screen is built once; the flows differ only in what they put into a
+`PaymentIntent`.
+
+Three rules are enforced in `src/payments/` rather than in the screen, because
+a rule that can only be checked by tapping a phone is a rule the next refactor
+breaks:
+
+- **A timeout is pending, not failed.** It may have gone through. The copy says
+  so, promises no refund, and nothing resubmits on its own.
+- **A double tap is one request**, guarded by a closure rather than React state
+  — the second tap lands before a state update has rendered.
+- **One idempotency key per intent**, made when the user commits and reused for
+  every retry of *that* payment. "Try again" on a failure goes back to the form
+  and makes a new one.
+
+Electricity and cable TV cannot reach the amount field until the biller
+confirms who the meter or smartcard belongs to, and a transfer cannot be sent
+without the `enquiryId` from name enquiry. Both are the user's one chance to
+notice a transposed digit.
+
 ## What is not here yet
 
-Every money screen. They arrive together, because all four purchase flows end
-at the one confirm-and-PIN screen (`M-4.10`). The quick actions on Home are
-visibly disabled rather than hidden, so the app never opens a screen that
-cannot do anything.
-
-Also absent, each for a stated reason in `DevDocs/MOBILE_DEV_SPEC.md` §1.4:
-transaction history, receipts, KYC tiers 2 and 3, push, biometrics, certificate
-pinning, Sentry, and any live support channel.
+Each for a stated reason in `DevDocs/MOBILE_DEV_SPEC.md` §1.4: KYC tiers 2 and
+3, shareable receipts, saved beneficiaries, push, biometrics, certificate
+pinning, Sentry, a live support channel, and a fee shown before the payment —
+that last one waits on a backend quote endpoint (`B-6.69`), and until it exists
+the confirm screen says the fee is confirmed on the receipt rather than
+inventing a number.

@@ -164,16 +164,36 @@ function HomeBody({ data, refreshing }: {
 
       <SectionHeader title="Pay" />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-        <QuickAction icon="smartphone" label="Airtime & data" hint="Coming next" disabled />
-        <QuickAction icon="zap" label="Electricity" hint="Coming next" disabled />
-        <QuickAction icon="tv" label="Cable TV" hint="Coming next" disabled />
-        <QuickAction icon="send" label="Send money" hint="Coming next" disabled />
+        <QuickAction
+          icon="smartphone" label="Airtime & data" hint="Top up any number"
+          disabled={!verified}
+          onPress={() => { router.push("/pay/airtime"); }}
+        />
+        <QuickAction
+          icon="zap" label="Electricity" hint="Prepaid or postpaid"
+          disabled={!verified}
+          onPress={() => { router.push("/pay/electricity"); }}
+        />
+        <QuickAction
+          icon="tv" label="Cable TV" hint="DStv, GOtv, StarTimes"
+          disabled={!verified}
+          onPress={() => { router.push("/pay/tv"); }}
+        />
+        <QuickAction
+          icon="send" label="Send money" hint="To any Nigerian bank"
+          disabled={!verified}
+          onPress={() => { router.push("/pay/transfer"); }}
+        />
       </View>
 
-      <SectionHeader title="Recent" />
+      <SectionHeader
+        title="Recent"
+        actionLabel="See all"
+        onAction={() => { router.push("/history"); }}
+      />
       <Card>
         <EmptyState
-          title="No transactions yet"
+          title="Your recent payments appear here"
           action={wallet.accountNumber
             ? "Fund your wallet using the account number above."
             : "Verify your identity to get your account number."}

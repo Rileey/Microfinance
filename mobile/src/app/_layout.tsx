@@ -15,8 +15,15 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { newIntent } from "../api/auth";
 import { SessionProvider } from "../auth/SessionProvider";
+import { installKeyGenerator } from "../payments/intent";
 import { color } from "../theme/theme";
+
+// One idempotency key per payment, from the platform's random source. Wired
+// here because the payments module must not import a native module -- that is
+// what keeps its money rules testable on Node (M-9.2, M-9.3, M-9.4).
+installKeyGenerator(newIntent);
 
 export default function RootLayout() {
   return (
@@ -45,6 +52,18 @@ export default function RootLayout() {
           <Stack.Screen name="device-otp" options={{ title: "New device" }} />
           <Stack.Screen name="verify" options={{ title: "Verify your identity" }} />
           <Stack.Screen name="support" options={{ title: "Support" }} />
+          <Stack.Screen name="pay/airtime" options={{ title: "Airtime & data" }} />
+          <Stack.Screen name="pay/electricity" options={{ title: "Electricity" }} />
+          <Stack.Screen name="pay/tv" options={{ title: "Cable TV" }} />
+          <Stack.Screen name="pay/transfer" options={{ title: "Send money" }} />
+          <Stack.Screen name="confirm" options={{ title: "Confirm payment" }} />
+          {/* No way back into a resubmit: the result replaces the confirm
+              screen in the stack and offers its own way out (M-4.10). */}
+          <Stack.Screen
+            name="result"
+            options={{ title: "Payment", headerBackVisible: false, gestureEnabled: false }}
+          />
+          <Stack.Screen name="transaction/[id]" options={{ title: "Receipt" }} />
           <Stack.Screen name="connection" options={{ title: "Connection", presentation: "modal" }} />
         </Stack>
       </SessionProvider>

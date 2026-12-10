@@ -1,13 +1,12 @@
 /**
  * Payments. Spec: M-4.6 to M-4.9.
  *
- * Deliberately empty of function. The four purchase flows all end at the one
- * confirm-and-PIN screen (M-4.10) and all of them need a session, so they
- * arrive together in the next unit rather than one at a time behind a stub
- * that cannot take a payment.
+ * Four doors, nothing else. Each leads to a flow that ends at the one shared
+ * confirm-and-PIN screen (M-4.10).
  */
-import { Card } from "../../components/Card";
-import { EmptyState } from "../../components/states";
+import { router } from "expo-router";
+import { View } from "react-native";
+import { QuickAction } from "../../components/QuickAction";
 import { Screen } from "../../components/Screen";
 import { Text } from "../../components/Text";
 import { space } from "../../theme/theme";
@@ -18,12 +17,25 @@ export default function Payments() {
       <Text variant="title" style={{ paddingTop: space.lg, paddingBottom: space.md }}>
         Payments
       </Text>
-      <Card>
-        <EmptyState
-          title="Nothing to pay yet"
-          action="Sign in and verify your identity to buy airtime, data, electricity and TV."
+
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+        <QuickAction
+          icon="smartphone" label="Airtime & data" hint="Top up any number"
+          onPress={() => { router.push("/pay/airtime"); }}
         />
-      </Card>
+        <QuickAction
+          icon="zap" label="Electricity" hint="Prepaid or postpaid"
+          onPress={() => { router.push("/pay/electricity"); }}
+        />
+        <QuickAction
+          icon="tv" label="Cable TV" hint="DStv, GOtv, StarTimes"
+          onPress={() => { router.push("/pay/tv"); }}
+        />
+        <QuickAction
+          icon="send" label="Send money" hint="To any Nigerian bank"
+          onPress={() => { router.push("/pay/transfer"); }}
+        />
+      </View>
     </Screen>
   );
 }

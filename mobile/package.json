@@ -31,7 +31,7 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
-    "test": "node --test \"src/**/*.test.ts\"",
+    "test": "node --import ./scripts/register-ts.mjs --test \"src/**/*.test.ts\"",
     "verify": "npm run typecheck && npm run test"
   },
   "private": true
