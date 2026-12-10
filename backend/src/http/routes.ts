@@ -90,6 +90,25 @@ function session(context: RequestContext) {
 
 export function buildRouter(deps: Dependencies): Router {
   const routes: Route[] = [
+    /**
+     * Liveness, for a client that wants to prove it can reach this process
+     * before it asks a user for anything (MOBILE M-1.9). It runs the same
+     * `select 1` every other route's transaction would, so a reply means the
+     * database answered too -- a health check that only proves the HTTP
+     * listener is up is the kind that stays green through an outage.
+     *
+     * It returns nothing about the deployment: no version, no provider mode,
+     * no hostname. This endpoint is unauthenticated, so it is a free read for
+     * anyone who finds the port.
+     */
+    {
+      method: "GET", path: "/health", auth: false,
+      async handle(_context, client) {
+        await client.query("select 1");
+        return { body: { status: "ok" } };
+      },
+    },
+
     // ---- B-6.41 to B-6.45: getting in -----------------------------------
     {
       method: "POST", path: "/auth/otp/send", auth: false,

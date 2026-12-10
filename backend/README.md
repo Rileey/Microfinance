@@ -121,6 +121,7 @@ message is for staff.
 
 | Route | What it does |
 |---|---|
+| `GET /health` | Liveness, through the database. No auth, no detail in the reply |
 | `POST /auth/otp/send` · `/auth/otp/verify` | Sign-up OTP, then a sign-up token |
 | `POST /auth/register` · `/auth/login` · `/auth/device/confirm` · `/auth/refresh` | Sessions and device binding |
 | `POST /kyc/bvn` | Tier 1 verification |

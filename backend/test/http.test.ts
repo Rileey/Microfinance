@@ -133,6 +133,15 @@ describe("the HTTP layer", () => {
     await closePool();
   });
 
+  it("answers a health check without a token, and says nothing else", async () => {
+    const reply = await call("GET", "/health");
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body, { status: "ok" });
+    // The whole point of the endpoint for a client (MOBILE M-1.9) is that it
+    // is reachable before a session exists, so no 401 path may creep in.
+    assert.ok(reply.headers.get("x-request-id"));
+  });
+
   it("answers an unknown path with the one envelope", async () => {
     const reply = await call("GET", "/nope");
     assert.equal(reply.status, 404);

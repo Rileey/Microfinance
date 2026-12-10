@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "Wallet (dev)",
+    "slug": "microfinance-wallet",
+    "scheme": "wallet",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "ng.microfinance.wallet.dev",
+      "config": { "usesNonExemptEncryption": false }
+    },
+    "android": {
+      "package": "ng.microfinance.wallet.dev",
+      "adaptiveIcon": {
+        "backgroundColor": "#FFFFFF",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": { "favicon": "./assets/favicon.png" },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store"
+    ],
+    "experiments": { "typedRoutes": true }
+  }
+}
