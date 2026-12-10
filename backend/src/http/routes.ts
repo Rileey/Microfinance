@@ -311,6 +311,9 @@ export function buildRouter(deps: Dependencies): Router {
             planCode: optionalStr(context, "planCode"),
             idempotencyKey: context.idempotencyKey!,
             pin: str(context, "pin", 10),
+            // From the session, never the body: a client that could name its
+            // own device could name a trusted one (B-7.5).
+            deviceId: me.deviceId,
           }),
         };
       },
@@ -346,6 +349,7 @@ export function buildRouter(deps: Dependencies): Router {
             idempotencyKey: context.idempotencyKey!,
             narration: optionalStr(context, "narration"),
             pin: str(context, "pin", 10),
+            deviceId: me.deviceId,
           }),
         };
       },

@@ -59,6 +59,7 @@ against a mock.
 | `migrations/010_sessions.sql` | OTP challenges, sign-up tokens, devices, refresh-token families |
 | `migrations/011_transaction_device.sql` | `transactions.device_id` — what makes the new-device cap enforceable |
 | `migrations/012_kyc.sql` | `kyc_records`, append-only `consent_records`, the virtual-account request queue |
+| `migrations/013_order_device.sql` | `transfer_orders.device_id` — so the new-device cap survives a cooling-off |
 | `src/money/kobo.ts` | Integer kobo, parsing, `formatNaira` |
 | `src/ledger/postingRules.ts` | The posting rules from handoff §5.3, as data |
 | `src/ledger/ledgerService.ts` | `postTransaction` — the one function every money movement goes through |
@@ -214,6 +215,14 @@ message is for staff.
   device.
 - The device comes from the PIN proof, not a separate argument, so a new money
   path cannot apply the PIN and skip the device cap.
+- The device comes from the **session**, never the request body. A client that
+  could name its own device could name a trusted one.
+- The new-device cap is checked when a transfer is *accepted*, not only when it
+  is debited, and a held order records the device that accepted it. Without
+  both, a transfer large enough to be held escaped the cap entirely: the hold
+  posts nothing, so the debit happened half an hour later in a worker with no
+  device to check. A brand-new device was refused ₦25,000 outright and could
+  move ₦50,000 by waiting.
 - A login tells a wrong password and an unknown number apart to nobody. Same
   code, same message.
 - A KYC mismatch returns one code and one message, whatever disagreed. The
@@ -269,9 +278,9 @@ nothing about HTTP, so moving to NestJS later means rewriting that file and
 nothing else.
 
 **Sandbox providers, because no partner is chosen.** `B-12.1` is open, so
-`src/providers/sandbox.ts` stands in for all five partners. It is deterministic
-(the last digit of a reference decides success, failure or no answer), it never
-reaches the network, and it throws if `NODE_ENV=production`. Nothing it does
+`src/providers/sandbox.ts` stands in for all five partners. It is deterministic — the last digit of a reference decides the outcome (`7`
+fails, `8` never answers even on requery, `9` answers late, `0` fails a lookup)
+— it never reaches the network, and it throws if `NODE_ENV=production`. Nothing it does
 proves a real partner's payload shapes, header names or idempotency behaviour.
 
 ## Open questions this code is waiting on

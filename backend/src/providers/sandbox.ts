@@ -45,9 +45,32 @@ const AIRTIME: CatalogEntry[] = [
 function outcomeOf(reference: string): "successful" | "failed" | "unknown" {
   const last = reference.trim().slice(-1);
   if (last === "7") return "failed";
-  if (last === "8") return "unknown";
+  // Both are "unknown" now and differ on requery: see requeryOutcome.
+  if (last === "8" || last === "9") return "unknown";
   return "successful";
 }
+
+/**
+ * Lookups -- name enquiry, meter verification -- fail on a *different* digit,
+ * `0`, and deliberately so. If an account that cannot be resolved were also the
+ * account whose transfer gets declined, the declined-transfer path would be
+ * unreachable: nothing can be sent to a destination that does not resolve. The
+ * two rules have to be independent for both branches to be drivable.
+ */
+const unresolvable = (reference: string): boolean => reference.trim().endsWith("0");
+
+/**
+ * A requery is told our `request_id`, not the account or the meter, so the
+ * sandbox has to remember which reference a request was for. Without this,
+ * every requery would settle whatever it was asked about -- and the one case
+ * the product must get right, a partner that never answers at all, would be
+ * undrivable.
+ *
+ * `8` never answers, however many times it is asked. `9` answers "unknown"
+ * once and settles on the first requery, which is the ordinary pending
+ * purchase that resolves a minute later.
+ */
+interface Asked { readonly reference: string; requeries: number }
 
 export interface SandboxProviders {
   readonly accounts: AccountsProvider;
@@ -61,6 +84,39 @@ export function sandboxProviders(webhookSecret: string): SandboxProviders {
   if (process.env.NODE_ENV === "production") {
     throw new Error("sandbox providers must never be used in production");
   }
+
+  const asked = new Map<string, Asked>();
+
+  const remember = (requestId: string, reference: string): void => {
+    if (!asked.has(requestId)) asked.set(requestId, { reference, requeries: 0 });
+  };
+
+  /**
+   * One requery answer, shaped to satisfy both the bills and the transfers
+   * result types -- they agree on everything a requery needs to say.
+   */
+  const requeryAnswer = (requestId: string):
+    | { status: "unknown"; reason: string }
+    | { status: "failed"; reason: string }
+    | { status: "successful"; providerRef: string } => {
+    const outcome = requeryOutcome(requestId);
+    if (outcome === "unknown") {
+      return { status: "unknown", reason: "sandbox: still no answer" };
+    }
+    if (outcome === "failed") return { status: "failed", reason: "sandbox: declined" };
+    return { status: "successful", providerRef: `sbx-${digits(requestId, 10)}` };
+  };
+
+  /** What a requery should answer, given what the original call was for. */
+  const requeryOutcome = (requestId: string): "successful" | "failed" | "unknown" => {
+    const record = asked.get(requestId);
+    if (!record) return "successful";        // nothing known about it; settle
+    record.requeries += 1;
+    const last = record.reference.trim().slice(-1);
+    if (last === "8") return "unknown";      // never answers, ever
+    if (last === "7") return "failed";
+    return "successful";
+  };
 
   const accounts: AccountsProvider = {
     name: "sandbox",
@@ -129,19 +185,17 @@ export function sandboxProviders(webhookSecret: string): SandboxProviders {
         : [{ code: "dstv", name: "DStv" }, { code: "gotv", name: "GOtv" }];
     },
     async verifyCustomer(_service, _biller, customerRef) {
-      if (outcomeOf(customerRef) === "failed") {
+      if (unresolvable(customerRef)) {
         return { found: false, reason: "no such meter or smartcard" };
       }
       return { found: true, customerName: `SANDBOX ${digits(customerRef, 4)}` };
     },
     async purchase(request: PurchaseRequest): Promise<PurchaseResult> {
+      remember(request.requestId, request.customerRef);
       return resultFor(outcomeOf(request.customerRef), request.amountKobo);
     },
     async requery(requestId: string): Promise<PurchaseResult> {
-      // Settles, so a requeried purchase does not stay pending forever: the
-      // real worry (B-6.25) is a provider that never settles, and that is a
-      // stated gap, not something a sandbox should imitate by default.
-      return { status: "successful", providerRef: `sbx-${digits(requestId, 10)}` };
+      return requeryAnswer(requestId);
     },
   };
 
@@ -159,26 +213,27 @@ export function sandboxProviders(webhookSecret: string): SandboxProviders {
     name: "sandbox",
     async banks(): Promise<Bank[]> { return BANKS; },
     async nameEnquiry(_bankCode: string, accountNumber: string): Promise<NameEnquiry> {
-      if (outcomeOf(accountNumber) === "failed") {
+      if (unresolvable(accountNumber)) {
         return { resolved: false, reason: "account not found" };
       }
       return { resolved: true, accountName: `SANDBOX ${digits(accountNumber, 4)} TESTER` };
     },
     async transfer(request: TransferRequest): Promise<TransferResult> {
+      remember(request.requestId, request.accountNumber);
       const outcome = outcomeOf(request.accountNumber);
       if (outcome === "failed") return { status: "failed", reason: "sandbox: declined" };
       if (outcome === "unknown") return { status: "unknown", reason: "sandbox: timeout" };
       return { status: "successful", providerRef: `sbx-${randomUUID().slice(0, 12)}` };
     },
     async requery(requestId: string): Promise<TransferResult> {
-      return { status: "successful", providerRef: `sbx-${digits(requestId, 10)}` };
+      return requeryAnswer(requestId);
     },
   };
 
   const identity: IdentityProvider = {
     name: "sandbox",
     async lookup(_kind: IdentityKind, identifier: string): Promise<IdentityRecord> {
-      if (outcomeOf(identifier) === "failed") {
+      if (unresolvable(identifier)) {
         return { found: false, reason: "not found" };
       }
       // Always SANDBOX TESTER, born 1990-01-01 -- so a successful tier 1 needs
