@@ -61,6 +61,29 @@ export interface CustomerLookup {
   readonly reason?: string | undefined;
 }
 
+/**
+ * One line of the aggregator's settlement report. Spec: B-8.11; handoff §7.5.
+ *
+ * Keyed by *our* `request_id`, because that is the only identifier both sides
+ * agree on before the aggregator has answered -- the same reason every requery
+ * uses it.
+ */
+export interface AggregatorReportEntry {
+  readonly requestId: string;
+  readonly amountKobo: Kobo;
+  /** What the aggregator says it did, reduced to the three answers we act on. */
+  readonly status: "successful" | "failed";
+  readonly providerRef?: string | undefined;
+  readonly commissionKobo?: Kobo | undefined;
+}
+
+export interface AggregatorReport {
+  readonly businessDay: string;
+  readonly entries: AggregatorReportEntry[];
+  /** The float balance the aggregator says we hold, when it reports one. */
+  readonly floatBalanceKobo?: Kobo | undefined;
+}
+
 export interface BillsProvider {
   readonly name: string;
 
@@ -82,4 +105,7 @@ export interface BillsProvider {
    * new id would ask about a different purchase and could double-deliver.
    */
   requery(requestId: string): Promise<PurchaseResult>;
+
+  /** B-8.11: the day's settlement report, for reconciliation. */
+  settlementReport(businessDay: string): Promise<AggregatorReport>;
 }

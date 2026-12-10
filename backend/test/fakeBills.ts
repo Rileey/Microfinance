@@ -4,8 +4,8 @@
  * (QA_TEST_SPEC Q-2.5).
  */
 import type {
-  BillService, BillsProvider, CatalogEntry, CustomerLookup, PurchaseRequest,
-  PurchaseResult,
+  AggregatorReport, AggregatorReportEntry, BillService, BillsProvider, CatalogEntry,
+  CustomerLookup, PurchaseRequest, PurchaseResult,
 } from "../src/providers/bills.ts";
 import type { Kobo } from "../src/money/kobo.ts";
 
@@ -55,6 +55,22 @@ export class FakeBillsProvider implements BillsProvider {
   async requery(requestId: string): Promise<PurchaseResult> {
     this.requeryCalls.push(requestId);
     return this.answer(this.requeryBehaviour ?? this.purchaseBehaviour, requestId);
+  }
+
+  /**
+   * What the aggregator's settlement report will say, keyed by our request id.
+   * Set directly: the disagreements are the point, and the most expensive one
+   * -- they delivered, we refunded -- cannot be produced from our own records.
+   */
+  reportEntries: AggregatorReportEntry[] = [];
+  /** Set to make the report call throw, like an aggregator portal being down. */
+  reportFails = false;
+  readonly reportCalls: string[] = [];
+
+  async settlementReport(businessDay: string): Promise<AggregatorReport> {
+    this.reportCalls.push(businessDay);
+    if (this.reportFails) throw new Error("settlement report unavailable");
+    return { businessDay, entries: this.reportEntries };
   }
 
   private answer(behaviour: Behaviour, requestId: string): PurchaseResult {

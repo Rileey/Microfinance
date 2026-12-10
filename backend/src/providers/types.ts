@@ -40,6 +40,30 @@ export interface CustomerDetails {
   readonly dateOfBirth: string | null;
 }
 
+/**
+ * One movement on the partner's own statement. Spec: B-8.11; handoff §7.5.
+ *
+ * `direction` is from the partner's point of view of our pooled account: an
+ * inflow a customer sends us is a `credit`, a transfer we send out is a
+ * `debit`. Getting that backwards would make every day reconcile to double the
+ * difference, which is why it is named rather than inferred from a sign.
+ */
+export interface PartnerStatementEntry {
+  readonly providerRef: string;
+  readonly amountKobo: Kobo;
+  readonly direction: "credit" | "debit";
+  readonly occurredAt: Date;
+  readonly accountNumber?: string | undefined;
+  readonly narration?: string | undefined;
+}
+
+export interface PartnerStatement {
+  readonly businessDay: string;            // ISO date, as the partner labels it
+  readonly entries: PartnerStatementEntry[];
+  /** The partner's closing balance for the day, when it reports one. */
+  readonly closingBalanceKobo?: Kobo | undefined;
+}
+
 export interface AccountsProvider {
   readonly name: string;
 
@@ -70,4 +94,12 @@ export interface AccountsProvider {
    * endpoint every 10 minutes for recent unmatched inflows".
    */
   requeryRecentInflows(since: Date): Promise<Inflow[]>;
+
+  /**
+   * B-8.11: the day's statement, for reconciliation. A-9.8 is still open --
+   * nobody knows whether the real partner serves this as an API, a CSV or a
+   * PDF -- so the adapter's job is to turn whatever arrives into this shape.
+   * The reconciliation code never learns which it was.
+   */
+  statement(businessDay: string): Promise<PartnerStatement>;
 }

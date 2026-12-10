@@ -11,6 +11,7 @@ import { runProvisioningWorker } from "../accounts/provisioning.ts";
 import { runBillsRequeryWorker } from "../workers/billsRequeryWorker.ts";
 import { runFundingWorker, runInflowRequerySweep } from "../workers/fundingWorker.ts";
 import { runCoolingOffDispatcher, runTransfersRequeryWorker } from "../workers/transfersWorker.ts";
+import { ensureYesterdayReconciled } from "../reconciliation/daily.ts";
 import { buildRouter, type Dependencies } from "./routes.ts";
 
 export function createApiServer(deps: Dependencies): Server {
@@ -68,6 +69,11 @@ export function startWorkers(deps: Dependencies, onError: (e: unknown) => void):
   // partner outage shorter than that resolves itself without anyone looking.
   every(600, "inflow-sweep", () =>
     runInflowRequerySweep(deps.accounts, new Date(Date.now() - 2 * 3600 * SECOND)));
+  // B-8.11 / D-11.1: yesterday, hourly until it has been done. Hourly rather
+  // than at a fixed hour because a process that restarts at midnight would
+  // otherwise skip a day, and gate two counts days.
+  every(3600, "reconciliation", () =>
+    ensureYesterdayReconciled(deps.accounts, deps.bills));
 
   return {
     async stop() {

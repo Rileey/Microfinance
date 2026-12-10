@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "verify": "npm run typecheck && npm run migrate && npm run test",
     "start": "node src/main.ts",
-    "start:sandbox": "PROVIDER_MODE=sandbox node src/main.ts"
+    "start:sandbox": "PROVIDER_MODE=sandbox node src/main.ts",
+    "reconcile": "node src/cli/reconcile.ts"
   },
   "dependencies": {
     "pg": "^8.13.1"

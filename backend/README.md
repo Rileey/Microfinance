@@ -23,6 +23,10 @@ npm install
 DATABASE_URL=postgres://localhost:5432/wallet_dev  npm run migrate
 DATABASE_URL=postgres://localhost:5432/wallet_test npm run verify   # typecheck + migrate + test
 
+# reconcile a day (exit 1 if anything is unexplained)
+DATABASE_URL=postgres://localhost:5432/wallet_dev PROVIDER_MODE=sandbox \
+  npm run reconcile -- 2026-12-09
+
 # the API, with sandbox providers standing in for the partners
 AUTH_TOKEN_SECRET=at-least-32-characters-of-local-secret \
 WEBHOOK_SECRET=local-webhook-secret PRIVACY_POLICY_VERSION=2026-01-01 \
@@ -60,6 +64,7 @@ against a mock.
 | `migrations/011_transaction_device.sql` | `transactions.device_id` — what makes the new-device cap enforceable |
 | `migrations/012_kyc.sql` | `kyc_records`, append-only `consent_records`, the virtual-account request queue |
 | `migrations/013_order_device.sql` | `transfer_orders.device_id` — so the new-device cap survives a cooling-off |
+| `migrations/014_reconciliation.sql` | `reconciliation_runs` and `reconciliation_breaks`; a break is evidence and cannot be rewritten |
 | `src/money/kobo.ts` | Integer kobo, parsing, `formatNaira` |
 | `src/ledger/postingRules.ts` | The posting rules from handoff §5.3, as data |
 | `src/ledger/ledgerService.ts` | `postTransaction` — the one function every money movement goes through |
@@ -93,6 +98,8 @@ against a mock.
 | `src/http/routes.ts` | The endpoints. Each one reads a request, calls one action, shapes a reply |
 | `src/http/server.ts` | The server and the worker loops |
 | `src/providers/sandbox.ts` | Deterministic stand-ins for every partner; refuses to exist in production |
+| `src/reconciliation/daily.ts` | The partner and aggregator runs, the break kinds, the ops queue |
+| `src/cli/reconcile.ts` | `npm run reconcile [-- YYYY-MM-DD]` — one day, printed, exit 1 on breaks |
 | `src/main.ts` | Entry point: required configuration, listen, drain on a signal |
 | `src/db/` | Pool, `withTransaction`, migration runner |
 
@@ -251,6 +258,21 @@ message is for staff.
   re-serialised body is a different string, so a valid event would look forged.
 - An unexpected throw becomes a bare 500 with a reference. Nothing from a
   provider payload or a SQL error crosses the boundary.
+- **Reconciliation writes no ledger entries, whatever it finds.** A break is a
+  finding; the correction is a human decision, and B-6.38 puts two people on a
+  manual reversal. A job that posted its own conclusions would be writing to the
+  ledger on evidence nobody had read.
+- A reconciliation break cannot have its facts edited or be deleted by the
+  application role — only closed, with an explanation and a name. Gate two is
+  an evidence gate.
+- Re-running a day replaces that day's result rather than adding a second one.
+  Ops re-run a day when the partner reissues a statement, and two runs would
+  double every break in the queue.
+- Only `successful` rows are compared. A pending transfer is the requery
+  worker's business; calling it missing would open a break for the normal case
+  every day.
+- Business days are UTC everywhere, so a run means the same thing wherever the
+  process is deployed.
 
 ## Deviations from the spec, on purpose
 

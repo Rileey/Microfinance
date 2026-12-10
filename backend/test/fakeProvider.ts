@@ -7,7 +7,8 @@
 import { createHmac } from "node:crypto";
 import { kobo, type Kobo } from "../src/money/kobo.ts";
 import type {
-  AccountsProvider, CustomerDetails, Inflow, InflowConfirmation, ProvisionedAccount,
+  AccountsProvider, CustomerDetails, Inflow, InflowConfirmation, PartnerStatement,
+  PartnerStatementEntry, ProvisionedAccount,
 } from "../src/providers/types.ts";
 
 export const SECRET = "test-webhook-secret";
@@ -68,6 +69,28 @@ export class FakeAccountsProvider implements AccountsProvider {
   }
 
   async requeryRecentInflows(): Promise<Inflow[]> { return this.requeryResult; }
+
+  /**
+   * What the partner's statement will say. A test sets it directly, because the
+   * cases worth reconciling are the ones where the partner's books and ours
+   * disagree -- a fake that derived the statement from our own records could
+   * never produce them.
+   */
+  statementEntries: PartnerStatementEntry[] = [];
+  closingBalanceKobo: Kobo | undefined = undefined;
+  /** Set to make the statement call throw, like a partner portal being down. */
+  statementFails = false;
+  readonly statementCalls: string[] = [];
+
+  async statement(businessDay: string): Promise<PartnerStatement> {
+    this.statementCalls.push(businessDay);
+    if (this.statementFails) throw new Error("statement unavailable");
+    return {
+      businessDay,
+      entries: this.statementEntries,
+      closingBalanceKobo: this.closingBalanceKobo,
+    };
+  }
 }
 
 /** The body a partner would POST, plus its signature. */

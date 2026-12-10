@@ -8,12 +8,21 @@
  * the thing that moves real money.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { kobo, type Kobo } from "../money/kobo.ts";
 import type { OtpSender } from "../auth/otp.ts";
-import type { BillService, BillsProvider, CatalogEntry, PurchaseRequest, PurchaseResult } from "./bills.ts";
+import type {
+  AggregatorReport, AggregatorReportEntry, BillService, BillsProvider, CatalogEntry,
+  PurchaseRequest, PurchaseResult,
+} from "./bills.ts";
 import type { IdentityKind, IdentityProvider, IdentityRecord } from "./identity.ts";
 import type { Bank, NameEnquiry, TransferRequest, TransferResult, TransfersProvider } from "./transfers.ts";
-import type { AccountsProvider, CustomerDetails, Inflow, InflowConfirmation, ProvisionedAccount } from "./types.ts";
+import type {
+  AccountsProvider, CustomerDetails, Inflow, InflowConfirmation, PartnerStatement,
+  ProvisionedAccount,
+} from "./types.ts";
 
 /**
  * Deterministic from the input, so the same account number always behaves the
@@ -70,7 +79,66 @@ const unresolvable = (reference: string): boolean => reference.trim().endsWith("
  * once and settles on the first requery, which is the ordinary pending
  * purchase that resolves a minute later.
  */
-interface Asked { readonly reference: string; requeries: number }
+interface Asked {
+  readonly reference: string;
+  readonly amountKobo: Kobo;
+  requeries: number;
+}
+
+const isoDay = (when: Date): string => when.toISOString().slice(0, 10);
+
+/**
+ * The sandbox's books, on disk.
+ *
+ * A real partner keeps its own ledger and will answer any process that asks.
+ * The sandbox has to do the same, because reconciliation is run from the
+ * command line (`npm run reconcile`) while the movements were recorded by the
+ * server -- two processes. Books in a module-level array would make every
+ * statement empty and every reconciliation a false alarm, which is worse than
+ * no sandbox at all.
+ *
+ * A JSON file rather than a table: this is development scaffolding, and a
+ * migration that created sandbox tables would put it in every environment.
+ * `SANDBOX_BOOKS_DIR` moves it; it defaults under the system temp directory and
+ * is safe to delete at any time.
+ */
+interface Books {
+  movements: Array<{
+    providerRef: string; amountKobo: number;
+    direction: "credit" | "debit"; occurredAt: string; accountNumber?: string;
+  }>;
+  settled: Record<string, {
+    amountKobo: number; status: "successful" | "failed";
+    providerRef?: string; commissionKobo?: number; day: string;
+  }>;
+}
+
+const EMPTY_BOOKS: Books = { movements: [], settled: {} };
+
+function booksPath(): string {
+  const dir = process.env.SANDBOX_BOOKS_DIR ?? join(tmpdir(), "wallet-sandbox");
+  mkdirSync(dir, { recursive: true });
+  return join(dir, "books.json");
+}
+
+function readBooks(): Books {
+  try {
+    return { ...EMPTY_BOOKS, ...JSON.parse(readFileSync(booksPath(), "utf8")) as Books };
+  } catch {
+    return { movements: [], settled: {} };
+  }
+}
+
+/**
+ * Read, change, write. Synchronous and last-write-wins, which is fine for one
+ * developer's machine and would be indefensible anywhere else -- hence the
+ * production guard in `sandboxProviders`.
+ */
+function updateBooks(change: (books: Books) => void): void {
+  const books = readBooks();
+  change(books);
+  writeFileSync(booksPath(), JSON.stringify(books, null, 2));
+}
 
 export interface SandboxProviders {
   readonly accounts: AccountsProvider;
@@ -87,8 +155,10 @@ export function sandboxProviders(webhookSecret: string): SandboxProviders {
 
   const asked = new Map<string, Asked>();
 
-  const remember = (requestId: string, reference: string): void => {
-    if (!asked.has(requestId)) asked.set(requestId, { reference, requeries: 0 });
+  const remember = (requestId: string, reference: string, amountKobo: Kobo): void => {
+    if (!asked.has(requestId)) {
+      asked.set(requestId, { reference, amountKobo, requeries: 0 });
+    }
   };
 
   /**
@@ -155,12 +225,36 @@ export function sandboxProviders(webhookSecret: string): SandboxProviders {
       // inflow whose reference ends in 7 is one the "partner" does not know
       // about, which is how a forged webhook is exercised.
       if (outcomeOf(inflow.providerRef) === "failed") {
+        // Not on the partner's books, which is why it cannot be confirmed --
+        // and why it will not appear on the statement either.
         return { confirmed: false, reason: "not found at provider" };
       }
+      updateBooks((books) => {
+        books.movements.push({
+          providerRef: inflow.providerRef, amountKobo: Number(inflow.amountKobo),
+          direction: "credit", occurredAt: inflow.occurredAt.toISOString(),
+          ...(inflow.accountNumber ? { accountNumber: inflow.accountNumber } : {}),
+        });
+      });
       return { confirmed: true, amountKobo: inflow.amountKobo };
     },
     async requeryRecentInflows(): Promise<Inflow[]> {
       return [];           // nothing is missed when nothing is real
+    },
+    async statement(businessDay: string): Promise<PartnerStatement> {
+      const entries = readBooks().movements
+        .filter((m) => m.occurredAt.slice(0, 10) === businessDay);
+      const closing = entries.reduce(
+        (total, m) => total + (m.direction === "credit" ? m.amountKobo : -m.amountKobo), 0);
+      return {
+        businessDay,
+        entries: entries.map((m) => ({
+          providerRef: m.providerRef, amountKobo: kobo(m.amountKobo),
+          direction: m.direction, occurredAt: new Date(m.occurredAt),
+          accountNumber: m.accountNumber,
+        })),
+        closingBalanceKobo: kobo(closing),
+      };
     },
   };
 
@@ -191,11 +285,52 @@ export function sandboxProviders(webhookSecret: string): SandboxProviders {
       return { found: true, customerName: `SANDBOX ${digits(customerRef, 4)}` };
     },
     async purchase(request: PurchaseRequest): Promise<PurchaseResult> {
-      remember(request.requestId, request.customerRef);
-      return resultFor(outcomeOf(request.customerRef), request.amountKobo);
+      remember(request.requestId, request.customerRef, request.amountKobo);
+      const result = resultFor(outcomeOf(request.customerRef), request.amountKobo);
+      // An unknown purchase appears on no report until it settles: that is the
+      // whole point of the unknown branch, and a sandbox that reported it
+      // anyway would make reconciliation look worse than it is.
+      if (result.status !== "unknown") {
+        updateBooks((books) => {
+          books.settled[request.requestId] = {
+            amountKobo: Number(request.amountKobo), status: result.status,
+            ...(result.status === "successful" && result.providerRef
+              ? { providerRef: result.providerRef } : {}),
+            ...(result.status === "successful" && result.commissionKobo
+              ? { commissionKobo: Number(result.commissionKobo) } : {}),
+            day: isoDay(new Date()),
+          };
+        });
+      }
+      return result;
     },
     async requery(requestId: string): Promise<PurchaseResult> {
-      return requeryAnswer(requestId);
+      const answer = requeryAnswer(requestId);
+      if (answer.status !== "unknown") {
+        updateBooks((books) => {
+          if (books.settled[requestId]) return;
+          books.settled[requestId] = {
+            amountKobo: Number(asked.get(requestId)?.amountKobo ?? 0),
+            status: answer.status,
+            ...(answer.status === "successful" ? { providerRef: answer.providerRef } : {}),
+            day: isoDay(new Date()),
+          };
+        });
+      }
+      return answer;
+    },
+    async settlementReport(businessDay: string): Promise<AggregatorReport> {
+      const entries: AggregatorReportEntry[] = [];
+      for (const [requestId, line] of Object.entries(readBooks().settled)) {
+        if (line.day !== businessDay) continue;
+        entries.push({
+          requestId, amountKobo: kobo(line.amountKobo), status: line.status,
+          providerRef: line.providerRef,
+          commissionKobo: line.commissionKobo === undefined
+            ? undefined : kobo(line.commissionKobo),
+        });
+      }
+      return { businessDay, entries };
     },
   };
 
@@ -219,11 +354,21 @@ export function sandboxProviders(webhookSecret: string): SandboxProviders {
       return { resolved: true, accountName: `SANDBOX ${digits(accountNumber, 4)} TESTER` };
     },
     async transfer(request: TransferRequest): Promise<TransferResult> {
-      remember(request.requestId, request.accountNumber);
+      remember(request.requestId, request.accountNumber, request.amountKobo);
       const outcome = outcomeOf(request.accountNumber);
       if (outcome === "failed") return { status: "failed", reason: "sandbox: declined" };
       if (outcome === "unknown") return { status: "unknown", reason: "sandbox: timeout" };
-      return { status: "successful", providerRef: `sbx-${randomUUID().slice(0, 12)}` };
+
+      const providerRef = `sbx-${randomUUID().slice(0, 12)}`;
+      // On the partner's books as a debit: money left the pooled account. A
+      // transfer missing from the statement is what reconciliation is for.
+      updateBooks((books) => {
+        books.movements.push({
+          providerRef, amountKobo: Number(request.amountKobo), direction: "debit",
+          occurredAt: new Date().toISOString(), accountNumber: request.accountNumber,
+        });
+      });
+      return { status: "successful", providerRef };
     },
     async requery(requestId: string): Promise<TransferResult> {
       return requeryAnswer(requestId);
