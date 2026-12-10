@@ -13,6 +13,9 @@ export interface FraudSettings {
   /** First transfer to a never-used destination at or above this cools off. */
   readonly newBeneficiaryThresholdKobo: Kobo;
   readonly newBeneficiaryDelayMinutes: number;
+  /** B-7.5: total debits allowed from an untrusted device in its window. */
+  readonly newDeviceCapKobo: Kobo;
+  readonly newDeviceTrustHours: number;
 }
 
 export async function loadFraudSettings(client: PoolClient): Promise<FraudSettings> {
@@ -32,5 +35,7 @@ export async function loadFraudSettings(client: PoolClient): Promise<FraudSettin
   return {
     newBeneficiaryThresholdKobo: koboFromDb(read("new_beneficiary_threshold_kobo").value_kobo),
     newBeneficiaryDelayMinutes: read("new_beneficiary_delay_minutes").value_int ?? 0,
+    newDeviceCapKobo: koboFromDb(read("new_device_cap_kobo").value_kobo),
+    newDeviceTrustHours: read("new_device_trust_hours").value_int ?? 24,
   };
 }

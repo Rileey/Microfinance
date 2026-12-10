@@ -19,7 +19,7 @@ import { buyBill } from "../src/bills/purchase.ts";
 import { getReceipt, listTransactions } from "../src/transactions/history.ts";
 import { resolveAccountName } from "../src/transfers/nameEnquiry.ts";
 import { sendTransfer } from "../src/transfers/send.ts";
-import { createUser, fundWallet, naira, resetDatabase, uuid } from "./helpers.ts";
+import { createUser, fundWallet, naira, resetDatabase, TEST_PIN, uuid } from "./helpers.ts";
 import { FakeBillsProvider } from "./fakeBills.ts";
 import { FakeTransfersProvider } from "./fakeTransfers.ts";
 
@@ -124,7 +124,7 @@ describe("B-6.16 the catalogue", () => {
     const result = await buyBill(bills, {
       userId, service: "airtime", biller: "MTN",
       customerRef: "+2348012345678", amountKobo: naira(1_000),
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     });
 
     assert.equal(result.status, "successful");
@@ -210,7 +210,7 @@ describe("B-6.24 aggregator commission", () => {
     const result = await buyBill(bills, {
       userId, service: "airtime", biller: "MTN",
       customerRef: "+2348012345678", amountKobo: naira(1_000),
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     });
 
     assert.equal(await balanceOf(userId), naira(49_000),
@@ -240,7 +240,7 @@ describe("B-6.24 aggregator commission", () => {
     await buyBill(bills, {
       userId, service: "airtime", biller: "MTN",
       customerRef: "+2348012345678", amountKobo: naira(1_000),
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     });
 
     const { rows } = await getPool().query(
@@ -255,7 +255,7 @@ describe("B-6.50 history", () => {
     const airtime = (amount: number) => buyBill(bills, {
       userId, service: "airtime" as const, biller: "MTN",
       customerRef: "+2348012345678", amountKobo: amount as never,
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     });
     await airtime(naira(1_000));
     await airtime(naira(2_000));
@@ -322,7 +322,7 @@ describe("B-6.50 history", () => {
     await sendTransfer(partner, {
       userId, bankCode: "058", accountNumber: "0123456789",
       amountKobo: naira(1_000), enquiryId: resolved.enquiryId,
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     });
 
     const page = await withTransaction((client) => listTransactions(client, userId));
@@ -349,7 +349,7 @@ describe("B-6.51 receipts", () => {
     const result = await buyBill(bills, {
       userId, service: "electricity", biller: "IKEDC",
       customerRef: "04123456789", amountKobo: naira(5_000),
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     });
 
     const receipt = await withTransaction((client) =>
@@ -370,7 +370,7 @@ describe("B-6.51 receipts", () => {
     const sent = await sendTransfer(partner, {
       userId, bankCode: "058", accountNumber: "0123456789",
       amountKobo: naira(1_000), enquiryId: resolved.enquiryId,
-      idempotencyKey: uuid(), narration: "school fees",
+      idempotencyKey: uuid(), pin: TEST_PIN, narration: "school fees",
     });
 
     const receipt = await withTransaction((client) =>
@@ -388,7 +388,7 @@ describe("B-6.51 receipts", () => {
     const result = await buyBill(bills, {
       userId, service: "airtime", biller: "MTN",
       customerRef: "+2348012345678", amountKobo: naira(1_000),
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     });
 
     const receipt = await withTransaction((client) =>
@@ -403,7 +403,7 @@ describe("B-6.51 receipts", () => {
     const result = await buyBill(bills, {
       userId, service: "airtime", biller: "MTN",
       customerRef: "+2348012345678", amountKobo: naira(1_000),
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     });
 
     const theirs = await withTransaction((client) =>

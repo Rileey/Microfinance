@@ -28,7 +28,7 @@ import {
 import {
   runCoolingOffDispatcher, runTransfersRequeryWorker, stuckPendingTransfers,
 } from "../src/workers/transfersWorker.ts";
-import { createUser, fundWallet, naira, resetDatabase, uuid } from "./helpers.ts";
+import { createUser, fundWallet, naira, resetDatabase, TEST_PIN, uuid } from "./helpers.ts";
 import { FakeTransfersProvider } from "./fakeTransfers.ts";
 
 let partner: FakeTransfersProvider;
@@ -75,7 +75,7 @@ async function command(
   const resolved = await enquire(userId, account);
   return {
     userId, bankCode: BANK, accountNumber: account, amountKobo,
-    enquiryId: resolved.enquiryId, idempotencyKey: uuid(),
+    enquiryId: resolved.enquiryId, idempotencyKey: uuid(), pin: TEST_PIN,
     narration: "rent",
   };
 }
@@ -136,7 +136,7 @@ describe("B-6.26 name enquiry", () => {
 
     await assert.rejects(() => sendTransfer(partner, {
       userId, bankCode: BANK, accountNumber: ACCOUNT, amountKobo: naira(1_000),
-      enquiryId: uuid(), idempotencyKey: uuid(),
+      enquiryId: uuid(), idempotencyKey: uuid(), pin: TEST_PIN,
     }), (error: unknown) => {
       assert.ok(isMoneyError(error));
       assert.equal(error.code, "NAME_ENQUIRY_REQUIRED");
@@ -154,7 +154,7 @@ describe("B-6.26 name enquiry", () => {
     await assert.rejects(() => sendTransfer(partner, {
       userId, bankCode: BANK, accountNumber: "9999999999",
       amountKobo: naira(1_000), enquiryId: resolved.enquiryId,
-      idempotencyKey: uuid(),
+      idempotencyKey: uuid(), pin: TEST_PIN,
     }), (error: unknown) => {
       assert.ok(isMoneyError(error));
       assert.equal(error.code, "NAME_ENQUIRY_REQUIRED");

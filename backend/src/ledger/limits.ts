@@ -34,7 +34,15 @@ export async function loadTierLimits(client: PoolClient, tier: number): Promise<
   const row = rows[0];
   if (!row) {
     // A user at a tier with no configured limits must not transact at all.
-    throw new MoneyError("KYC_REQUIRED", `no limits configured for tier ${tier}`, { tier });
+    // Tier 0 is the ordinary case: a registered user who has not completed
+    // BVN or NIN verification (B-6.4). The message says so, because
+    // "no limits configured" reads like a misconfiguration and sends support
+    // looking at the wrong table.
+    throw new MoneyError("KYC_REQUIRED",
+      tier === 0
+        ? "this account has not completed identity verification"
+        : `tier ${tier} has no configured limits`,
+      { tier });
   }
   return {
     tier: row.tier,

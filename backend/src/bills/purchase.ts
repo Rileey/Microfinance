@@ -13,13 +13,14 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import { verifyPin } from "../auth/credentials.ts";
 import { withTransaction } from "../db/pool.ts";
 import type { Kobo } from "../money/kobo.ts";
 import { postTransaction } from "../ledger/ledgerService.ts";
 import type {
   BillService, BillsProvider, PurchaseResult,
 } from "../providers/bills.ts";
-import { requeryDelayMinutes } from "../providers/requery.ts";
+import { requeryDelayMinutes, unknownFromError } from "../providers/requery.ts";
 
 export interface PurchaseCommand {
   readonly userId: string;
@@ -29,6 +30,8 @@ export interface PurchaseCommand {
   readonly amountKobo: Kobo;
   readonly planCode?: string | undefined;
   readonly idempotencyKey: string;
+  /** B-6.18 / B-7.3: the PIN authorises the debit. No session bit stands in. */
+  readonly pin: string;
 }
 
 export interface PurchaseOutcome {
@@ -57,6 +60,10 @@ export async function buyBill(
   // balance check and the freeze check all happen inside postTransaction.
   const requestId = `BILL-${randomUUID()}`;
 
+  // B-6.18: check the PIN before anything else. Its own transaction, so a wrong
+  // PIN still counts against the lockout -- see auth/credentials.ts.
+  const pinVerification = await verifyPin(command.userId, command.pin);
+
   const opened = await withTransaction(async (client) => {
     const posted = await postTransaction(client, {
       rule: "bill_purchase",
@@ -66,6 +73,7 @@ export async function buyBill(
       status: "pending",
       idempotencyKey: command.idempotencyKey,
       provider: provider.name,
+      pinVerification,
       metadata: { biller: command.biller, customer_ref: command.customerRef },
     });
 
@@ -103,10 +111,7 @@ export async function buyBill(
     // A thrown error tells us nothing about whether the aggregator delivered.
     // Unknown, therefore pending. This is the case that loses money if it is
     // mistaken for a failure.
-    result = {
-      status: "unknown",
-      reason: error instanceof Error ? error.message : String(error),
-    };
+    result = unknownFromError(error);
   }
 
   // ---- 3. Apply the answer ----------------------------------------------

@@ -11,6 +11,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { koboFromDb, type Kobo } from "../money/kobo.ts";
 import { MoneyError } from "./errors.ts";
+import { assertFreshVerification, type PinVerification } from "../auth/credentials.ts";
+import { assertWithinDeviceCap } from "../auth/devices.ts";
 import {
   assertWithinBalanceCap, assertWithinDebitLimits, debitedToday, loadTierLimits,
 } from "./limits.ts";
@@ -40,6 +42,20 @@ export interface PostingParams {
    * already passed two-person control (handoff 6.5).
    */
   readonly limitPolicy?: { readonly waive: string } | undefined;
+  /**
+   * B-7.3: the PIN authorises every debit, verified server-side, with no
+   * "entered recently" grace window. Required whenever the rule debits a user
+   * wallet, and only obtainable from `verifyPin` -- so a new money path cannot
+   * post a debit without one.
+   */
+  readonly pinVerification?: PinVerification | undefined;
+  /**
+   * For a debit no user is present for: an approved admin reversal (B-6.38), or
+   * a worker correcting its own earlier posting. Named and recorded, like
+   * `limitPolicy`, because an unnamed exemption is how the PIN requirement
+   * quietly stops applying.
+   */
+  readonly pinPolicy?: { readonly waive: string } | undefined;
   /** Attach the posting to an existing transaction row instead of creating one. */
   readonly existingTransactionId?: string | undefined;
 }
@@ -168,6 +184,16 @@ export async function postTransaction(
     throw new Error(`rule '${params.rule}' touches a user wallet but no userId was given`);
   }
 
+  // B-7.3, enforced here rather than in each action, for the same reason the
+  // tier limits are: this is the one place every debit passes through.
+  if (rule.debitsUserWallet && !params.pinPolicy) {
+    if (!params.pinVerification) {
+      throw new MoneyError("PIN_REQUIRED",
+        `rule '${params.rule}' debits a wallet and needs a verified PIN (B-7.3)`, {});
+    }
+    assertFreshVerification(params.pinVerification, params.userId!);
+  }
+
   // Resolve both sides first; creating the wallet account is idempotent.
   const debitAccountId  = await resolveAccount(client, rule.debit,  params.userId);
   const creditAccountId = await resolveAccount(client, rule.credit, params.userId);
@@ -192,6 +218,12 @@ export async function postTransaction(
     const balanceBefore = await readCachedBalance(client, walletAccountId);
 
     if (rule.debitsUserWallet) {
+      // B-7.5, checked here with the other debit rules so a new money path
+      // cannot skip it. The device comes from the PIN proof, not from a
+      // separate argument that could be left out.
+      const deviceId = params.pinVerification?.deviceId ?? null;
+      if (deviceId) await assertWithinDeviceCap(client, deviceId, params.amountKobo);
+
       if (balanceBefore < params.amountKobo) {
         throw new MoneyError("INSUFFICIENT_BALANCE", "wallet balance is too low", {
           balance_kobo: balanceBefore, amount_kobo: params.amountKobo,
@@ -216,8 +248,8 @@ export async function postTransaction(
   const transactionId = params.existingTransactionId ?? (await client.query<{ id: string }>(
     `INSERT INTO transactions
        (user_id, type, status, amount_kobo, fee_kobo, reference, idempotency_key,
-        provider, provider_ref, metadata, completed_at)
-     VALUES ($1,$2,$3::transaction_status,$4,$5,$6,$7,$8,$9,$10,
+        provider, provider_ref, metadata, device_id, completed_at)
+     VALUES ($1,$2,$3::transaction_status,$4,$5,$6,$7,$8,$9,$10,$11,
              CASE WHEN $3::transaction_status = 'pending' THEN NULL ELSE now() END)
      RETURNING id`,
     [params.userId ?? null, params.type, status, params.amountKobo, params.feeKobo ?? 0,
@@ -226,7 +258,9 @@ export async function postTransaction(
        ...(params.metadata ?? {}),
        posting_rule: params.rule,
        ...(params.limitPolicy ? { limit_waiver: params.limitPolicy.waive } : {}),
-     })],
+       ...(params.pinPolicy ? { pin_waiver: params.pinPolicy.waive } : {}),
+       ...(params.pinVerification ? { pin_verification_id: params.pinVerification.id } : {}),
+     }), params.pinVerification?.deviceId ?? null],
   )).rows[0]!.id;
 
   // The pair, in one statement. The deferred constraint trigger from migration

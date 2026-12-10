@@ -8,6 +8,11 @@ import type { PoolClient } from "pg";
 import { getPool, withTransaction } from "../src/db/pool.ts";
 import { kobo, nairaToKobo, type Kobo } from "../src/money/kobo.ts";
 import { postTransaction } from "../src/ledger/ledgerService.ts";
+import { setPin } from "../src/auth/credentials.ts";
+
+// Lowers the scrypt cost (src/auth/hashing.ts). Set here rather than in the
+// npm script so a direct `node --test` run is not accidentally slow.
+process.env.NODE_ENV ??= "test";
 
 process.env.DATABASE_URL ??= process.env.TEST_DATABASE_URL
   ?? "postgres://localhost:5432/wallet_test";
@@ -37,25 +42,49 @@ export async function resetDatabase(): Promise<void> {
                    (3, 500000000::bigint, 500000000::bigint,  NULL::bigint))
            AS v(tier, single, daily, cap)
      WHERE tier_limits.tier = v.tier`);
-  // Fraud thresholds are configuration too (B-8.10), and a test that lowers
-  // one must not change what the next test is measuring.
+  // Fraud thresholds are configuration too (B-8.10), and a test that lowers one
+  // must not change what the next test is measuring -- or what the *next run*
+  // measures, since these rows are seeded by a migration and never truncated.
+  //
+  // Every row in `fraud_settings` has to be listed here. A row left out leaks
+  // across runs, which is how the device cap came to be a hundredth of its
+  // seeded value and two unrelated tests started failing.
   await getPool().query(`
     UPDATE fraud_settings SET value_kobo = v.kobo, value_int = v.int
       FROM (VALUES ('new_beneficiary_threshold_kobo', 5000000::bigint, NULL::int),
-                   ('new_beneficiary_delay_minutes',  NULL::bigint,    30))
+                   ('new_beneficiary_delay_minutes',  NULL::bigint,    30),
+                   ('new_device_cap_kobo',            2000000::bigint, NULL),
+                   ('new_device_trust_hours',         NULL::bigint,    24))
            AS v(key, kobo, int)
      WHERE fraud_settings.key = v.key`);
+
+  // A guard, so the next person who adds a setting finds out here rather than
+  // through a puzzling failure in an unrelated suite.
+  const { rows } = await getPool().query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM fraud_settings`);
+  if (Number(rows[0]!.count) !== 4) {
+    throw new Error(
+      `fraud_settings has ${rows[0]!.count} rows; resetDatabase restores 4. `
+      + `Add the new setting to test/helpers.ts or it will leak between runs.`);
+  }
 }
 
+/** Every test user gets this PIN. Debits need one (B-7.3). */
+export const TEST_PIN = "1357";
+
 export async function createUser(
-  client: PoolClient, opts: { tier?: number; status?: string } = {},
+  client: PoolClient,
+  opts: { tier?: number; status?: string; pin?: string | null } = {},
 ): Promise<string> {
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO users (phone, kyc_tier, status, first_name, last_name)
      VALUES ($1, $2, $3, 'Test', 'User') RETURNING id`,
     [`+234${Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000)}`,
      opts.tier ?? 1, opts.status ?? "active"]);
-  return rows[0]!.id;
+  const userId = rows[0]!.id;
+  // `pin: null` makes a user with no PIN set, for the tests that need one.
+  if (opts.pin !== null) await setPin(client, userId, opts.pin ?? TEST_PIN);
+  return userId;
 }
 
 /** Put money in a wallet the way the product does: a partner inflow. */

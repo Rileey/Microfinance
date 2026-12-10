@@ -28,8 +28,17 @@ beforeEach(async () => { await resetDatabase(); });
 after(async () => { await closePool(); });
 
 /** Shorthand: run a posting in its own transaction and return the result. */
+/**
+ * Posts a rule directly, waiving the PIN requirement (B-7.3) with a named
+ * reason, which is what `pinPolicy` is for. These tests are about the ledger,
+ * not about authorisation; the PIN path has its own suite in `auth.test.ts`,
+ * and `bills.test.ts` and `transfers.test.ts` exercise it through the real
+ * actions. A caller can still pass its own `pinVerification` to override this.
+ */
 const post = (params: Parameters<typeof postTransaction>[1]) =>
-  withTransaction((c) => postTransaction(c, params));
+  withTransaction((c) => postTransaction(c, {
+    pinPolicy: { waive: "ledger test posts rules directly" }, ...params,
+  }));
 
 /** Capture the MoneyError a posting is expected to throw. */
 async function expectMoneyError(fn: () => Promise<unknown>): Promise<MoneyError> {

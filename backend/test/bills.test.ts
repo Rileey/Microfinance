@@ -23,7 +23,7 @@ import {
   runBillsRequeryWorker, stuckPendingPurchases,
 } from "../src/workers/billsRequeryWorker.ts";
 import { MAX_REQUERY_ATTEMPTS } from "../src/providers/requery.ts";
-import { createUser, fundWallet, naira, resetDatabase, uuid } from "./helpers.ts";
+import { createUser, fundWallet, naira, resetDatabase, TEST_PIN, uuid } from "./helpers.ts";
 import { FakeBillsProvider } from "./fakeBills.ts";
 
 let bills: FakeBillsProvider;
@@ -50,7 +50,7 @@ const balanceOf = (userId: string) =>
 
 const airtime = (userId: string, amount = naira(1_000)) => ({
   userId, service: "airtime" as const, biller: "MTN",
-  customerRef: "+2348012345678", amountKobo: amount, idempotencyKey: uuid(),
+  customerRef: "+2348012345678", amountKobo: amount, idempotencyKey: uuid(), pin: TEST_PIN,
 });
 
 /** Make every due requery fire now, rather than waiting out the back-off. */

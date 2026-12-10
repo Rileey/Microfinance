@@ -9,6 +9,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
+import { verifyPin, type PinVerification } from "../auth/credentials.ts";
 import { withTransaction } from "../db/pool.ts";
 import { loadFraudSettings } from "../fraud/settings.ts";
 import { MoneyError } from "../ledger/errors.ts";
@@ -19,7 +20,7 @@ import {
   assertWithinDebitLimits, debitedToday, loadTierLimits,
 } from "../ledger/limits.ts";
 import { koboFromDb, type Kobo } from "../money/kobo.ts";
-import { requeryDelayMinutes } from "../providers/requery.ts";
+import { requeryDelayMinutes, unknownFromError } from "../providers/requery.ts";
 import type { TransferResult, TransfersProvider } from "../providers/transfers.ts";
 import { requireEnquiry } from "./nameEnquiry.ts";
 
@@ -36,6 +37,8 @@ export interface TransferCommand {
   readonly enquiryId: string;
   readonly idempotencyKey: string;
   readonly narration?: string | undefined;
+  /** B-6.27 / B-7.3. */
+  readonly pin: string;
 }
 
 export interface TransferOutcome {
@@ -57,6 +60,10 @@ export interface TransferOutcome {
 export async function sendTransfer(
   provider: TransfersProvider, command: TransferCommand,
 ): Promise<TransferOutcome> {
+  // B-6.27 puts the PIN check with the limit and balance checks, before the
+  // transfer is accepted at all -- not merely before the debit.
+  const pinVerification = await verifyPin(command.userId, command.pin);
+
   const accepted = await withTransaction(async (client) => {
     const existing = await findByKey(client, command.userId, command.idempotencyKey);
     // B-4.16: a repeated key returns the first answer and calls no partner.
@@ -94,7 +101,10 @@ export async function sendTransfer(
       return { settled: await describe(client, held, false) };
     }
 
-    return { order: await debitAndRecord(client, provider, command, accountName) };
+    return {
+      order: await debitAndRecord(
+        client, provider, command, accountName, { pinVerification }),
+    };
   });
 
   if ("settled" in accepted) return accepted.settled;
@@ -107,11 +117,23 @@ export async function sendTransfer(
  * transfer goes out through exactly the same checks as a prompt one -- the
  * freeze, the balance and the tier limits are all re-run at dispatch.
  */
+/**
+ * `auth` is how the debit is authorised. A live transfer carries the user's
+ * verified PIN. A held transfer being dispatched carries a named waiver
+ * instead: the PIN was verified when the transfer was accepted, and there is
+ * nobody present half an hour later to ask again. The waiver is written to the
+ * transaction's metadata, so the authorisation of every debit is on the record.
+ */
+type DebitAuthorisation =
+  | { readonly pinVerification: PinVerification }
+  | { readonly pinPolicy: { readonly waive: string } };
+
 async function debitAndRecord(
   client: PoolClient,
   provider: TransfersProvider,
-  command: TransferCommand,
+  command: Omit<TransferCommand, "pin">,
   accountName: string,
+  auth: DebitAuthorisation,
   existingOrderId?: string,
 ): Promise<OrderRow> {
   const requestId = `TRF-${randomUUID()}`;
@@ -124,6 +146,7 @@ async function debitAndRecord(
     status: "pending",
     idempotencyKey: command.idempotencyKey,
     provider: provider.name,
+    ...auth,
     metadata: {
       bank_code: command.bankCode,
       account_number: command.accountNumber,
@@ -174,10 +197,7 @@ async function dispatch(
   } catch (error) {
     // A thrown error says nothing about whether the partner took the
     // instruction. Unknown, so pending -- never a reversal (B-6.29).
-    result = {
-      status: "unknown",
-      reason: error instanceof Error ? error.message : String(error),
-    };
+    result = unknownFromError(error);
   }
 
   return withTransaction((client) => applyTransferResult(client, order, result));
@@ -284,7 +304,12 @@ export async function dispatchHeldOrder(
       enquiryId: "",            // already proved at acceptance
       idempotencyKey: order.idempotency_key,
       narration: order.narration ?? undefined,
-    }, order.account_name, order.id);
+    }, order.account_name, {
+      pinPolicy: {
+        waive: `PIN verified when transfer ${order.id} was accepted; `
+             + `cooling-off dispatch has no user present (B-8.7)`,
+      },
+    }, order.id);
   });
 
   if (!claimed) return null;
@@ -318,7 +343,7 @@ export async function cancelHeldTransfer(
  * being accepted in the first place.
  */
 async function assertAcceptable(
-  client: PoolClient, command: TransferCommand,
+  client: PoolClient, command: Omit<TransferCommand, "pin">,
 ): Promise<void> {
   const status = await readUserStatus(client, command.userId);
   if (status.status === "frozen") {
@@ -349,7 +374,7 @@ async function assertAcceptable(
  * is driving the phone.
  */
 async function isNewDestination(
-  client: PoolClient, command: TransferCommand,
+  client: PoolClient, command: Omit<TransferCommand, "pin">,
 ): Promise<boolean> {
   const { rows } = await client.query<{ sent: boolean }>(
     `SELECT EXISTS (
@@ -385,7 +410,7 @@ const ORDER_COLUMNS = `id, user_id, transaction_id, state::text AS state,
 
 async function insertOrder(
   client: PoolClient,
-  command: TransferCommand,
+  command: Omit<TransferCommand, "pin">,
   accountName: string,
   opts: {
     state: TransferState;
