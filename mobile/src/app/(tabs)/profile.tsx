@@ -32,7 +32,7 @@ export default function ProfileScreen() {
   const { state, reload, refreshing } = useRequest<Profile>(run);
 
   return (
-    <Screen onRefresh={reload} refreshing={refreshing}>
+    <Screen safeTop onRefresh={reload} refreshing={refreshing}>
       <Text variant="title" style={{ paddingTop: space.lg, paddingBottom: space.md }}>
         Profile
       </Text>

@@ -11,6 +11,13 @@ import { color, space } from "../theme/theme";
 
 export interface ScreenProps {
   readonly children: ReactNode;
+  /**
+   * Add the top inset. A screen inside the tabs has no navigation header, so
+   * nothing else is holding its content out from under the notch and the
+   * clock; a stack screen has a header doing exactly that, and adding it there
+   * would leave a band of empty white under the title.
+   */
+  readonly safeTop?: boolean;
   /** Pull-to-refresh, where the screen has something to re-fetch (M-4.5). */
   readonly onRefresh?: () => void;
   readonly refreshing?: boolean;
@@ -20,12 +27,13 @@ export interface ScreenProps {
 }
 
 export function Screen({
-  children, onRefresh, refreshing = false, scroll = true, style,
+  children, onRefresh, refreshing = false, scroll = true, safeTop = false, style,
 }: ScreenProps) {
   const insets = useSafeAreaInsets();
   const padding: ViewStyle = {
     paddingHorizontal: space.md,
     paddingBottom: insets.bottom + space.xl,
+    ...(safeTop ? { paddingTop: insets.top } : {}),
   };
 
   if (!scroll) {

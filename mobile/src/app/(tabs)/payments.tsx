@@ -13,7 +13,7 @@ import { space } from "../../theme/theme";
 
 export default function Payments() {
   return (
-    <Screen>
+    <Screen safeTop>
       <Text variant="title" style={{ paddingTop: space.lg, paddingBottom: space.md }}>
         Payments
       </Text>

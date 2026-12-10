@@ -24,6 +24,7 @@ import { Text } from "../../components/Text";
 import { TextField } from "../../components/TextField";
 import { normalisePhone, formatPhone } from "../../auth/phone";
 import { useRequest } from "../../hooks/useRequest";
+import { receiptMoment } from "../../transactions/describe";
 import { formatNaira } from "../../money/naira";
 import { payment } from "../../payments/intent";
 import { space } from "../../theme/theme";
@@ -121,7 +122,7 @@ export default function Airtime() {
         />
         {networks.state.data.stale ? (
           <Text variant="caption" tone="secondary">
-            This list was last updated {new Date(networks.state.data.fetchedAt).toLocaleString()}.
+            This list was last updated {receiptMoment(networks.state.data.fetchedAt)}.
           </Text>
         ) : null}
 

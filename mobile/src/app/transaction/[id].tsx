@@ -9,7 +9,7 @@
  * one it is shown first, large and copyable, and it stays retrievable here for
  * ever (§6.3.6).
  */
-import { useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
 import { useCallback } from "react";
 import { View } from "react-native";
 import { getReceipt, type Receipt } from "../../api/transactions";
@@ -20,6 +20,8 @@ import { SectionHeader } from "../../components/SectionHeader";
 import { StatusBadge } from "../../components/StatusBadge";
 import { ErrorState, LoadingState } from "../../components/states";
 import { Text } from "../../components/Text";
+import { useRefreshOnReturn } from "../../hooks/useRefreshOnReturn";
+import { receiptMoment, transactionLabel } from "../../transactions/describe";
 import { useRequest } from "../../hooks/useRequest";
 import { formatNaira } from "../../money/naira";
 import { space } from "../../theme/theme";
@@ -29,11 +31,11 @@ export default function TransactionDetail() {
   const run = useCallback((signal: AbortSignal) => getReceipt(id, signal), [id]);
   const { state, reload, refreshing } = useRequest<Receipt>(run);
 
-  useFocusEffect(useCallback(() => {
+  // Only a pending transaction is worth refetching: a successful or failed
+  // one has reached its end and will not change again.
+  useRefreshOnReturn(() => {
     if (state.status === "success" && state.data.status === "pending") reload();
-    // Only a pending transaction is worth refetching on focus.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []));
+  });
 
   return (
     <Screen onRefresh={reload} refreshing={refreshing}>
@@ -51,6 +53,7 @@ function Body({ receipt }: { readonly receipt: Receipt }) {
     <View style={{ gap: space.md, paddingTop: space.lg }}>
       <View style={{ alignItems: "center", gap: space.sm }}>
         <Text variant="display">{sign}{formatNaira(receipt.amountKobo)}</Text>
+        <Text variant="body" tone="secondary">{transactionLabel(receipt.type)}</Text>
         <StatusBadge status={receipt.status} />
       </View>
 
@@ -79,9 +82,9 @@ function Body({ receipt }: { readonly receipt: Receipt }) {
         <Row label="Amount" value={formatNaira(receipt.amountKobo)} />
         <Row label="Fee" value={formatNaira(receipt.feeKobo)} />
         <Row label="Total" value={formatNaira(receipt.totalKobo)} />
-        <Row label="When" value={new Date(receipt.createdAt).toLocaleString()} />
+        <Row label="When" value={receiptMoment(receipt.createdAt)} />
         {receipt.completedAt
-          ? <Row label="Completed" value={new Date(receipt.completedAt).toLocaleString()} />
+          ? <Row label="Completed" value={receiptMoment(receipt.completedAt)} />
           : null}
         {receipt.counterparty ? <Row label="To" value={receipt.counterparty} /> : null}
         {receipt.customerRef ? <Row label="Number" value={receipt.customerRef} /> : null}

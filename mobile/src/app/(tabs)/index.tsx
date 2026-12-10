@@ -12,7 +12,7 @@
  * screens do not exist. An app that opens a dead screen teaches the user that
  * taps do nothing, which is the last thing a payment app can afford.
  */
-import { router, useFocusEffect } from "expo-router";
+import { router } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import { useCallback } from "react";
 import { View } from "react-native";
@@ -26,6 +26,7 @@ import { QuickAction } from "../../components/QuickAction";
 import { Screen } from "../../components/Screen";
 import { SectionHeader } from "../../components/SectionHeader";
 import { Text } from "../../components/Text";
+import { useRefreshOnReturn } from "../../hooks/useRefreshOnReturn";
 import { useRequest } from "../../hooks/useRequest";
 import { formatNaira } from "../../money/naira";
 import { color, radius, space } from "../../theme/theme";
@@ -47,15 +48,13 @@ export default function Home() {
 
   const { state, reload, refreshing } = useRequest<HomeData>(run);
 
-  // A credit may land while the app is backgrounded (M-4.17).
-  useFocusEffect(useCallback(() => {
-    if (state.status === "success") reload();
-    // Only on focus, and only over an answer already on screen.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []));
+  // A credit may land while the user is elsewhere (M-4.17). Only over an
+  // answer already on screen: a reload on top of a failed first fetch would
+  // replace the retry button the user is reaching for.
+  useRefreshOnReturn(() => { if (state.status === "success") reload(); });
 
   return (
-    <Screen onRefresh={reload} refreshing={refreshing}>
+    <Screen safeTop onRefresh={reload} refreshing={refreshing}>
       <View style={{
         flexDirection: "row", alignItems: "center", justifyContent: "space-between",
         paddingTop: space.lg, paddingBottom: space.md,

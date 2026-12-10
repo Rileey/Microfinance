@@ -11,26 +11,22 @@
 import { router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { FlatList, RefreshControl, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getTransactions, type TransactionSummary } from "../../api/transactions";
 import { messageFor } from "../../api/errors";
 import { Button } from "../../components/Button";
 import { EmptyState, ErrorState, LoadingState } from "../../components/states";
 import { ListRow } from "../../components/ListRow";
+import { transactionLabel, transactionMoment } from "../../transactions/describe";
 import { StatusBadge } from "../../components/StatusBadge";
 import { Text } from "../../components/Text";
 import { formatNaira } from "../../money/naira";
 import { color, space } from "../../theme/theme";
 
-const label: Record<string, string> = {
-  "bills.airtime": "Airtime",
-  "bills.data": "Data",
-  "bills.electricity": "Electricity",
-  "bills.tv": "Cable TV",
-  "transfer.out": "Transfer",
-  "wallet.credit": "Money in",
-};
-
 export default function History() {
+  // No navigation header on a tab screen, so nothing else holds the list out
+  // from under the clock.
+  const insets = useSafeAreaInsets();
   const [entries, setEntries] = useState<TransactionSummary[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -78,7 +74,11 @@ export default function History() {
   return (
     <FlatList
       style={{ flex: 1, backgroundColor: color.surface }}
-      contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xxl }}
+      contentContainerStyle={{
+        paddingHorizontal: space.md,
+        paddingTop: insets.top,
+        paddingBottom: space.xxl,
+      }}
       data={entries}
       keyExtractor={(item) => item.id}
       ListHeaderComponent={
@@ -101,12 +101,14 @@ export default function History() {
       }
       renderItem={({ item }) => (
         <ListRow
-          title={label[item.type] ?? item.type}
-          subtitle={item.counterparty ?? new Date(item.createdAt).toLocaleDateString()}
+          title={transactionLabel(item.type)}
+          subtitle={item.counterparty
+            ? `${item.counterparty} · ${transactionMoment(item.createdAt)}`
+            : transactionMoment(item.createdAt)}
           amount={`${item.direction === "in" ? "+" : "-"}${formatNaira(item.amountKobo)}`}
           right={<View style={{ marginLeft: space.sm }}><StatusBadge status={item.status} /></View>}
           onPress={() => { router.push(`/transaction/${item.id}`); }}
-          accessibilityLabel={`${label[item.type] ?? item.type}, ${formatNaira(item.amountKobo)}, ${item.status}`}
+          accessibilityLabel={`${transactionLabel(item.type)}, ${formatNaira(item.amountKobo)}, ${item.status}, ${transactionMoment(item.createdAt)}`}
         />
       )}
       {...(cursor ? {
