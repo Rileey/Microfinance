@@ -57,6 +57,9 @@ export default function RootLayout() {
           <Stack.Screen name="device-otp" options={{ title: "New device" }} />
           <Stack.Screen name="verify" options={{ title: "Verify your identity" }} />
           <Stack.Screen name="support" options={{ title: "Support" }} />
+          <Stack.Screen name="devices" options={{ title: "Your devices" }} />
+          <Stack.Screen name="change-pin" options={{ title: "Change PIN" }} />
+          <Stack.Screen name="change-password" options={{ title: "Change password" }} />
           <Stack.Screen name="pay/airtime" options={{ title: "Airtime & data" }} />
           <Stack.Screen name="pay/electricity" options={{ title: "Electricity" }} />
           <Stack.Screen name="pay/tv" options={{ title: "Cable TV" }} />

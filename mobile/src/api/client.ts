@@ -21,6 +21,7 @@
  */
 import { apiBaseUrl, timeoutMs } from "./config";
 import { ApiError, ConfigurationError, OfflineError, UnknownOutcomeError } from "./errors";
+import { planFor401 } from "./unauthorized";
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
@@ -73,10 +74,16 @@ async function request<T>(method: Method, path: string, options: RequestOptions 
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 401) throw error;
 
+    // Not every 401 is about the token: see `planFor401`. Retrying a wrong
+    // PIN would spend a second attempt on the same mistake.
+    const plan = planFor401(error.code);
+    if (!plan.refresh) throw error;
+
+    const refreshed = await onUnauthorized(error.spentToken);
+    if (refreshed === null || !plan.retry) throw error;
+
     // M-2.25. The same idempotency key goes out again, so a write that the
     // server had already accepted before the token expired is not repeated.
-    const refreshed = await onUnauthorized(error.spentToken);
-    if (refreshed === null) throw error;
     return attempt<T>(method, path, options);
   }
 }

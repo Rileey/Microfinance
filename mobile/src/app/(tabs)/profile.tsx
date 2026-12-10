@@ -41,6 +41,18 @@ export default function ProfileScreen() {
       {state.status === "error" ? <ErrorState error={state.error} onRetry={reload} /> : null}
       {state.status === "success" ? <Details profile={state.data} /> : null}
 
+      <SectionHeader title="Security" />
+      <View style={{ gap: space.xs }}>
+        <ListRow title="Your devices" subtitle="Who is signed in" icon="smartphone"
+          onPress={() => { router.push("/devices"); }} />
+        <ListRow title="Change PIN" subtitle="The PIN that approves payments"
+          icon="lock"
+          onPress={() => { router.push("/change-pin"); }} />
+        <ListRow title="Change password" subtitle="The password you sign in with"
+          icon="key"
+          onPress={() => { router.push("/change-password"); }} />
+      </View>
+
       <SectionHeader title="Account" />
       <Card>
         <ListRow title="Get help" subtitle="Support" icon="help-circle"
