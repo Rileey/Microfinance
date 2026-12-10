@@ -36,6 +36,11 @@ export default function RootLayout() {
             headerTintColor: color.text,
             headerShadowVisible: false,
             headerTitleStyle: { fontSize: 18, fontWeight: "600" },
+            // iOS labels the back button with the previous screen's route
+            // name unless told otherwise, which put the literal "(tabs)" —
+            // the name of a folder in this repo — on the screen. "Back" is
+            // the one word that is true from wherever the user came.
+            headerBackTitle: "Back",
             contentStyle: { backgroundColor: color.surface },
           }}
         >

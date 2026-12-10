@@ -18,11 +18,15 @@
  */
 import { router } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
+import { useRef, useState } from "react";
 import { View } from "react-native";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
 import { Screen } from "../components/Screen";
 import { Text } from "../components/Text";
+import { newIntent } from "../api/auth";
+import { ApiError } from "../api/errors";
+import { cancelTransfer, saveBeneficiary } from "../api/transfers";
 import { formatNaira } from "../money/naira";
 import { payment } from "../payments/intent";
 import { color, space } from "../theme/theme";
@@ -98,6 +102,9 @@ export default function Result() {
           />
         ) : null}
 
+        {result.saveable ? <SavePayee saveable={result.saveable} /> : null}
+        {result.cancellable ? <CancelTransfer orderId={result.cancellable.orderId} /> : null}
+
         {result.status === "failed" ? (
           <Button
             label="Try again"
@@ -111,6 +118,133 @@ export default function Result() {
         <Button label="Done" style={{ alignSelf: "stretch" }} onPress={done} />
       </View>
     </Screen>
+  );
+}
+
+/**
+ * "Cancel this transfer", for the one window where that is possible.
+ *
+ * A cooling-off transfer has not been debited — the server holds the order,
+ * not the money — so cancelling takes nothing back; it stops something that
+ * has not happened. The button exists because the sentence above it says it
+ * does, and copy that promises an action the app does not offer is worse than
+ * copy that says nothing.
+ *
+ * A refusal here is usually `NOT_CANCELLABLE`, which means the window closed
+ * while the user was reading: the transfer is on its way and the honest thing
+ * is to say so rather than to retry.
+ */
+function CancelTransfer({ orderId }: { readonly orderId: string }) {
+  const [state, setState] = useState<
+    "offer" | "cancelling" | "cancelled" | "too late" | "failed">("offer");
+  const key = useRef(newIntent());
+
+  if (state === "cancelled") {
+    return (
+      <Card style={{ alignSelf: "stretch" }}>
+        <Text variant="body">
+          Cancelled. Nothing left your wallet.
+        </Text>
+      </Card>
+    );
+  }
+
+  if (state === "too late") {
+    return (
+      <Card style={{ alignSelf: "stretch" }}>
+        <Text variant="body">
+          This one has already gone out, so it can no longer be stopped.
+          You&apos;ll see it in your history.
+        </Text>
+      </Card>
+    );
+  }
+
+  const cancel = async (): Promise<void> => {
+    setState("cancelling");
+    try {
+      await cancelTransfer(orderId, key.current);
+      setState("cancelled");
+    } catch (failure) {
+      // Anything else leaves the transfer exactly as it was — still cooling
+      // off, still cancellable — so the button comes back and says why.
+      setState(failure instanceof ApiError && failure.code === "NOT_CANCELLABLE"
+        ? "too late"
+        : "failed");
+    }
+  };
+
+  return (
+    <View style={{ alignSelf: "stretch", gap: space.xs }}>
+      <Button
+        label={state === "cancelling" ? "Cancelling…" : "Cancel this transfer"}
+        variant="secondary"
+        busy={state === "cancelling"}
+        style={{ alignSelf: "stretch" }}
+        onPress={() => { void cancel(); }}
+      />
+      {state === "failed" ? (
+        <Text variant="caption" tone="secondary" style={{ textAlign: "center" }}>
+          We could not reach the server just now, so nothing has changed — the
+          transfer is still waiting, and you can try again.
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * "Save this person", offered only where the server will accept it.
+ *
+ * Saving is a convenience and must behave like one: it never blocks leaving
+ * the screen, a failure says so without alarming anyone about money that has
+ * already gone, and a second tap cannot save twice — the server is idempotent
+ * on the key, but the button stops asking as soon as it has worked.
+ */
+function SavePayee({ saveable }: {
+  readonly saveable: { readonly orderId: string; readonly accountName: string };
+}) {
+  const [state, setState] = useState<"offer" | "saving" | "saved" | "failed">("offer");
+  // One key for this one intent to save, reused by a retry after a failure,
+  // so a save that timed out and in fact worked does not make a second row.
+  const key = useRef(newIntent());
+
+  if (state === "saved") {
+    return (
+      <Text variant="caption" tone="secondary" style={{ textAlign: "center" }}>
+        Saved. {saveable.accountName} will be there next time.
+      </Text>
+    );
+  }
+
+  const save = async (): Promise<void> => {
+    setState("saving");
+    try {
+      await saveBeneficiary(saveable.orderId, key.current);
+      setState("saved");
+    } catch {
+      // Deliberately not `messageFor`: the money has gone and the receipt is
+      // on screen. A red-looking error about the address book at this moment
+      // reads as a problem with the payment.
+      setState("failed");
+    }
+  };
+
+  return (
+    <View style={{ alignSelf: "stretch", gap: space.xs }}>
+      <Button
+        label={state === "saving" ? "Saving…" : `Save ${saveable.accountName}`}
+        variant="secondary"
+        busy={state === "saving"}
+        style={{ alignSelf: "stretch" }}
+        onPress={() => { void save(); }}
+      />
+      {state === "failed" ? (
+        <Text variant="caption" tone="secondary" style={{ textAlign: "center" }}>
+          We could not save them just now. Your payment was not affected.
+        </Text>
+      ) : null}
+    </View>
   );
 }
 

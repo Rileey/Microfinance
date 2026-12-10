@@ -17,12 +17,13 @@ import { useCallback, useState } from "react";
 import { View } from "react-native";
 import { messageFor } from "../../api/errors";
 import {
-  getBanks, nameEnquiry, sendTransfer,
-  type Bank, type NameEnquiry,
+  getBanks, getBeneficiaries, nameEnquiry, sendTransfer,
+  type Bank, type Beneficiary, type NameEnquiry,
 } from "../../api/transfers";
 import { AmountField } from "../../components/AmountField";
 import { Button } from "../../components/Button";
 import { Card } from "../../components/Card";
+import { ListRow } from "../../components/ListRow";
 import { OptionGroup } from "../../components/OptionGroup";
 import { Screen } from "../../components/Screen";
 import { ErrorState, LoadingState } from "../../components/states";
@@ -31,6 +32,7 @@ import { TextField } from "../../components/TextField";
 import { useRequest } from "../../hooks/useRequest";
 import { payment } from "../../payments/intent";
 import { space } from "../../theme/theme";
+import { transferOutcome } from "../../transfers/outcome";
 
 export default function Transfer() {
   const [bankCode, setBankCode] = useState<string | null>(null);
@@ -44,16 +46,29 @@ export default function Transfer() {
   const banks = useRequest<{ banks: readonly Bank[] }>(
     useCallback((signal: AbortSignal) => getBanks(signal), []));
 
-  const resolve = async (): Promise<void> => {
-    if (!bankCode) { setError("Choose a bank."); return; }
-    if (!/^\d{10}$/.test(accountNumber)) {
-      setError("A Nigerian account number is 10 digits.");
-      return;
-    }
+  // A convenience, so its failure is not allowed to stand between the user
+  // and a transfer: the list simply does not appear.
+  const payees = useRequest<{ beneficiaries: readonly Beneficiary[] }>(
+    useCallback((signal: AbortSignal) => getBeneficiaries(signal), []));
+  const saved = payees.state.status === "success"
+    ? payees.state.data.beneficiaries
+    : [];
+
+  /** The bank's name where the list has loaded, its code where it has not. */
+  const bankNameFor = (code: string): string => (banks.state.status === "success"
+    ? banks.state.data.banks.find((bank) => bank.code === code)?.name ?? code
+    : code);
+
+  /**
+   * Takes the bank and number rather than reading them from state: a tapped
+   * payee sets both and checks in the same breath, and the state it just set
+   * is not visible to this closure yet.
+   */
+  const check = async (code: string, number: string): Promise<void> => {
     setChecking(true);
     setError(undefined);
     try {
-      setResolved(await nameEnquiry(bankCode, accountNumber));
+      setResolved(await nameEnquiry(code, number));
     } catch (failure) {
       setResolved(null);
       setError(messageFor(failure));
@@ -62,13 +77,35 @@ export default function Transfer() {
     }
   };
 
+  const resolve = async (): Promise<void> => {
+    if (!bankCode) { setError("Choose a bank."); return; }
+    if (!/^\d{10}$/.test(accountNumber)) {
+      setError("A Nigerian account number is 10 digits.");
+      return;
+    }
+    await check(bankCode, accountNumber);
+  };
+
+  /**
+   * A saved payee fills the form and is then checked exactly like a number
+   * typed by hand. The saved name is never trusted as the name to pay: an
+   * account can change hands, and B-6.26 means the server would refuse the
+   * transfer without a fresh `enquiryId` anyway.
+   */
+  const pick = async (payee: Beneficiary): Promise<void> => {
+    setBankCode(payee.bankCode);
+    setAccountNumber(payee.accountNumber);
+    setResolved(null);
+    await check(payee.bankCode, payee.accountNumber);
+  };
+
   const next = (): void => {
     if (!resolved || !bankCode) return;
+    const alreadySaved = saved.some((payee) => payee.bankCode === bankCode
+      && payee.accountNumber === resolved.accountNumber);
     if (!amountKobo || amountKobo <= 0) { setError("Enter an amount."); return; }
 
-    const bankName = banks.state.status === "success"
-      ? banks.state.data.banks.find((bank) => bank.code === bankCode)?.name ?? bankCode
-      : bankCode;
+    const bankName = bankNameFor(bankCode);
 
     payment.begin({
       title: `Transfer to ${bankName}`,
@@ -86,16 +123,20 @@ export default function Transfer() {
           pin,
           idempotencyKey: payment.current!.idempotencyKey,
         });
+        const outcome = transferOutcome(result);
         return {
-          // `held` is the cooling-off: accepted, not yet sent, not a failure.
-          status: result.state === "confirmed" ? "successful"
-            : result.state === "failed" ? "failed" : "pending",
+          status: outcome.status,
           transactionId: result.transactionId,
-          ...(result.state === "held" ? {
-            note: "This is your first transfer to this account, so we're holding "
-              + "it briefly as a safety check. It will go out shortly and you can "
-              + "cancel it from your history until then.",
-          } : {}),
+          ...(outcome.note === undefined ? {} : { note: outcome.note }),
+          // Only a confirmed transfer: the server refuses to save a payee
+          // from one that has not completed, and offering a button that is
+          // going to be refused is worse than not offering it.
+          ...(result.state === "confirmed" && !alreadySaved
+            ? { saveable: { orderId: result.orderId, accountName: result.accountName } }
+            : {}),
+          ...(result.state === "cooling_off"
+            ? { cancellable: { orderId: result.orderId } }
+            : {}),
         };
       },
     });
@@ -112,6 +153,22 @@ export default function Transfer() {
   return (
     <Screen>
       <View style={{ gap: space.lg, paddingTop: space.lg }}>
+        {saved.length > 0 ? (
+          <View style={{ gap: space.xs }}>
+            <Text variant="label" tone="secondary">Saved people</Text>
+            {saved.map((payee) => (
+              <ListRow
+                key={payee.id}
+                title={payee.accountName}
+                subtitle={`${bankNameFor(payee.bankCode)} · ${payee.accountNumber}`}
+                onPress={() => { void pick(payee); }}
+                accessibilityLabel={`Pay ${payee.accountName}, `
+                  + `${bankNameFor(payee.bankCode)}, ${payee.accountNumber}`}
+              />
+            ))}
+          </View>
+        ) : null}
+
         <OptionGroup
           label="Bank"
           options={banks.state.data.banks}

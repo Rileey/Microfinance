@@ -19,6 +19,21 @@ export interface PaymentOutcome {
   readonly transactionId: string | null;
   /** Shown on the result screen; already a sentence, never a server string. */
   readonly note?: string | undefined;
+  /**
+   * Set only by a transfer the server will let the user save as a payee.
+   * Offering it is the result screen's job, because "save this person" makes
+   * sense the moment the money has gone and nowhere else.
+   */
+  readonly saveable?: {
+    readonly orderId: string;
+    readonly accountName: string;
+  } | undefined;
+  /**
+   * Set only by a transfer still cooling off, which is the one state where
+   * the money can still be called back. The copy tells the user they can
+   * cancel, so the button has to be there.
+   */
+  readonly cancellable?: { readonly orderId: string } | undefined;
 }
 
 export interface PaymentIntent {

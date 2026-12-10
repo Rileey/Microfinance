@@ -7,6 +7,7 @@
  * against sending ten thousand naira to a transposed digit.
  */
 import { api } from "./client";
+import type { TransferState } from "../transfers/outcome";
 
 export interface Bank {
   readonly code: string;
@@ -29,15 +30,24 @@ export const nameEnquiry = (bankCode: string, accountNumber: string): Promise<Na
   api.post<NameEnquiry>("/transfers/name-enquiry", { body: { bankCode, accountNumber } });
 
 export interface TransferResult {
+  /** The transfer order. Needed to cancel it, and to save the payee. */
   readonly orderId: string;
-  readonly transactionId: string;
+  /** The ledger transaction, for the receipt. Null while cooling off: nothing
+   * has been posted yet, so there is no transaction to show. */
+  readonly transactionId: string | null;
   readonly reference: string;
   readonly accountName: string;
   /**
-   * `held` is the beneficiary cooling-off (§7.4): accepted, not yet sent, and
-   * cancellable. It is not a failure and must not be shown as one.
+   * The server's own vocabulary, not a tidied-up version of it. `cooling_off`
+   * is the new-beneficiary hold (B-8.7): accepted, not debited, not sent and
+   * cancellable — it is not a failure and must not be shown as one.
+   * `transferOutcome` turns these into something a user can read.
    */
-  readonly state: "confirmed" | "pending" | "held" | "failed";
+  readonly state: TransferState;
+  /** When a cooling-off order will go, ISO-8601. Absent unless cooling off. */
+  readonly dispatchAfter?: string;
+  /** The provider's last error on a reversed transfer. */
+  readonly reason?: string;
   readonly replayed: boolean;
 }
 
@@ -74,3 +84,13 @@ export const getBeneficiaries = (signal?: AbortSignal): Promise<{
 
 export const saveBeneficiary = (transferId: string, idempotencyKey: string): Promise<Beneficiary> =>
   api.post<Beneficiary>("/beneficiaries", { idempotencyKey, body: { transferId } });
+
+/**
+ * Stop a transfer during its cooling-off. The server refuses with
+ * `NOT_CANCELLABLE` once it has been dispatched, which is the right answer:
+ * by then the money is with the bank and only a reversal can bring it back.
+ */
+export const cancelTransfer = (
+  orderId: string, idempotencyKey: string,
+): Promise<TransferResult> =>
+  api.post<TransferResult>(`/transfers/${orderId}/cancel`, { idempotencyKey, body: {} });

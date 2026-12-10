@@ -94,3 +94,10 @@ export function receiptMoment(iso: string): string {
   const day = `${String(at.getDate())} ${months[at.getMonth()] ?? ""} ${String(at.getFullYear())}`;
   return `${day}, ${two(at.getHours())}:${two(at.getMinutes())}`;
 }
+
+/** Just the clock, for a sentence that already says which day it means. */
+export function clockTime(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  return `${two(at.getHours())}:${two(at.getMinutes())}`;
+}

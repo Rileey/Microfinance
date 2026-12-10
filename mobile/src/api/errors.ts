@@ -14,6 +14,8 @@
  */
 
 /** M-2.24: the codes the app must handle distinctly. */
+import { limitMessage } from "./limits";
+
 export const messages: Record<string, string> = {
   // Getting in
   OTP_INVALID: "That code is not right. Check the SMS and try again.",
@@ -147,8 +149,11 @@ export class ConfigurationError extends Error {
 
 /** The one place a screen turns any thrown thing into a sentence. */
 export function messageFor(error: unknown): string {
-  if (error instanceof ApiError
-    || error instanceof OfflineError
+  // A refusal over money says how much, where the server gave the figures.
+  // Done here rather than in each screen so that every caller of every
+  // endpoint gets the number, including ones written later.
+  if (error instanceof ApiError) return limitMessage(error);
+  if (error instanceof OfflineError
     || error instanceof UnknownOutcomeError
     || error instanceof ConfigurationError) {
     return error.message;
