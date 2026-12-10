@@ -21,3 +21,35 @@ export function requeryDelayMinutes(attemptsSoFar: number): number {
   const index = Math.min(attemptsSoFar, BACKOFF_MINUTES.length - 1);
   return BACKOFF_MINUTES[index]!;
 }
+
+/**
+ * What a thrown provider call means: unknown, never failed.
+ *
+ * Four call sites needed this and each had its own copy. It is the single most
+ * important inference in the codebase -- a socket timeout says nothing about
+ * whether the provider delivered -- so it gets one definition that cannot be
+ * written differently in a fifth place.
+ */
+export function unknownFromError(error: unknown): { status: "unknown"; reason: string } {
+  return {
+    status: "unknown",
+    reason: error instanceof Error ? error.message : String(error),
+  };
+}
+
+/** Money a human has to deal with, for the D-7.3 pending-age alert. */
+export interface StuckMoney {
+  readonly count: number;
+  readonly oldestCreatedAt: Date | null;
+  readonly totalKobo: number;
+}
+
+export function toStuckMoney(
+  row: { count: string; oldest: Date | null; total: string },
+): StuckMoney {
+  return {
+    count: Number(row.count),
+    oldestCreatedAt: row.oldest,
+    totalKobo: Number(row.total),
+  };
+}

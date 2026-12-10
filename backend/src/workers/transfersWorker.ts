@@ -12,7 +12,10 @@
 import type { PoolClient } from "pg";
 import { withTransaction } from "../db/pool.ts";
 import { isMoneyError } from "../ledger/errors.ts";
-import { MAX_REQUERY_ATTEMPTS, requeryDelayMinutes } from "../providers/requery.ts";
+import {
+  MAX_REQUERY_ATTEMPTS, requeryDelayMinutes, toStuckMoney, unknownFromError,
+  type StuckMoney,
+} from "../providers/requery.ts";
 import type { TransferResult, TransfersProvider } from "../providers/transfers.ts";
 import {
   applyTransferResult, dispatchHeldOrder, type OrderRow,
@@ -124,10 +127,7 @@ export async function runTransfersRequeryWorker(
       // The same request_id every time, or the answer is about another transfer.
       result = await provider.requery(order.request_id!);
     } catch (error) {
-      result = {
-        status: "unknown",
-        reason: error instanceof Error ? error.message : String(error),
-      };
+      result = unknownFromError(error);
     }
 
     const outcome = await withTransaction(async (client) => {
@@ -177,9 +177,7 @@ async function claimDueOrder(
  * Transfers a human has to deal with: requery over, still dispatched, money
  * sitting in `transfers_pending`. DEVOPS D-7.3 alerts on this.
  */
-export async function stuckPendingTransfers(client: PoolClient): Promise<{
-  count: number; oldestCreatedAt: Date | null; totalKobo: number;
-}> {
+export async function stuckPendingTransfers(client: PoolClient): Promise<StuckMoney> {
   const { rows } = await client.query<{
     count: string; oldest: Date | null; total: string;
   }>(`SELECT COUNT(*)::text AS count, MIN(created_at) AS oldest,
@@ -187,10 +185,5 @@ export async function stuckPendingTransfers(client: PoolClient): Promise<{
         FROM transfer_orders
        WHERE state = 'dispatched' AND resolved_at IS NULL
          AND next_requery_at IS NULL`);
-  const row = rows[0]!;
-  return {
-    count: Number(row.count),
-    oldestCreatedAt: row.oldest,
-    totalKobo: Number(row.total),
-  };
+  return toStuckMoney(rows[0]!);
 }

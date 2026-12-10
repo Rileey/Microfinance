@@ -12,7 +12,10 @@ import { withTransaction } from "../db/pool.ts";
 import { koboFromDb } from "../money/kobo.ts";
 import type { BillsProvider, PurchaseResult } from "../providers/bills.ts";
 import { applyResult } from "../bills/purchase.ts";
-import { MAX_REQUERY_ATTEMPTS, requeryDelayMinutes } from "../providers/requery.ts";
+import {
+  MAX_REQUERY_ATTEMPTS, requeryDelayMinutes, toStuckMoney, unknownFromError,
+  type StuckMoney,
+} from "../providers/requery.ts";
 
 export interface RequeryReport {
   readonly transactionId: string;
@@ -57,10 +60,7 @@ export async function runBillsRequeryWorker(
       // The SAME request_id. A new one would ask about a different purchase.
       result = await provider.requery(claimed.requestId);
     } catch (error) {
-      result = {
-        status: "unknown",
-        reason: error instanceof Error ? error.message : String(error),
-      };
+      result = unknownFromError(error);
     }
 
     const outcome = await withTransaction(async (client) => {
@@ -145,9 +145,7 @@ async function markExhausted(client: PoolClient, transactionId: string): Promise
  * Purchases a human has to deal with: requery exhausted, still pending, money
  * debited. DEVOPS D-7.3 alerts on pending-transaction age from this.
  */
-export async function stuckPendingPurchases(client: PoolClient): Promise<{
-  count: number; oldestCreatedAt: Date | null; totalKobo: number;
-}> {
+export async function stuckPendingPurchases(client: PoolClient): Promise<StuckMoney> {
   const { rows } = await client.query<{
     count: string; oldest: Date | null; total: string;
   }>(`SELECT COUNT(*)::text AS count, MIN(t.created_at) AS oldest,
@@ -156,10 +154,5 @@ export async function stuckPendingPurchases(client: PoolClient): Promise<{
         JOIN transactions t ON t.id = o.transaction_id
        WHERE o.resolved_at IS NULL AND t.status = 'pending'
          AND o.next_requery_at IS NULL`);
-  const row = rows[0]!;
-  return {
-    count: Number(row.count),
-    oldestCreatedAt: row.oldest,
-    totalKobo: Number(row.total),
-  };
+  return toStuckMoney(rows[0]!);
 }
