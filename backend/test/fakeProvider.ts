@@ -6,7 +6,9 @@
  */
 import { createHmac } from "node:crypto";
 import { kobo, type Kobo } from "../src/money/kobo.ts";
-import type { AccountsProvider, Inflow, InflowConfirmation } from "../src/providers/types.ts";
+import type {
+  AccountsProvider, CustomerDetails, Inflow, InflowConfirmation, ProvisionedAccount,
+} from "../src/providers/types.ts";
 
 export const SECRET = "test-webhook-secret";
 
@@ -40,6 +42,23 @@ export class FakeAccountsProvider implements AccountsProvider {
       providerRef: String(p.reference ?? p.event_id),
       occurredAt: new Date(String(p.occurred_at ?? new Date().toISOString())),
       senderNarration: typeof p.narration === "string" ? p.narration : undefined,
+    };
+  }
+
+  /** Set to make account creation throw, like a partner outage. */
+  provisioningFails = false;
+  readonly provisionCalls: string[] = [];
+
+  async createVirtualAccount(
+    requestId: string, customer: CustomerDetails,
+  ): Promise<ProvisionedAccount> {
+    this.provisionCalls.push(requestId);
+    if (this.provisioningFails) throw new Error("partner unavailable");
+    return {
+      accountNumber: `90${String(this.provisionCalls.length).padStart(8, "0")}`,
+      bankName: "Test Microfinance Bank",
+      accountName: `${customer.firstName} ${customer.lastName}`.trim() || "Wallet User",
+      providerAccountId: `acct-${requestId}`,
     };
   }
 

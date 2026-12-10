@@ -24,8 +24,34 @@ export interface InflowConfirmation {
   readonly reason?: string | undefined;
 }
 
+/** What the partner gives back when it creates a deposit account (B-6.5). */
+export interface ProvisionedAccount {
+  readonly accountNumber: string;
+  readonly bankName: string;
+  readonly accountName: string;
+  readonly providerAccountId?: string | undefined;
+}
+
+export interface CustomerDetails {
+  readonly userId: string;
+  readonly firstName: string;
+  readonly lastName: string;
+  readonly phone: string;
+  readonly dateOfBirth: string | null;
+}
+
 export interface AccountsProvider {
   readonly name: string;
+
+  /**
+   * B-6.5: create the customer and the virtual account. `requestId` is ours,
+   * and a retry must reuse it -- a partner that treats each call as new would
+   * otherwise give one user two NUBANs, and an inflow to the forgotten one
+   * looks like an unmatched payment (B-6.12).
+   */
+  createVirtualAccount(
+    requestId: string, customer: CustomerDetails,
+  ): Promise<ProvisionedAccount>;
 
   /** The shared secret the webhook signature is computed with. */
   webhookSecret(): string;
