@@ -1,11 +1,14 @@
 # Wallet backend
 
-Phases 2 and 3 of the build plan: the ledger, funding, bills and transfers.
+Phase 1 of the build plan, complete: the ledger, funding, bills, transfers,
+credentials, sessions, KYC, account provisioning and the HTTP API.
 See `../DevDocs/BACKEND_DEV_SPEC.md`.
 
 Handoff §9: *"Phase 2, the ledger, is the critical one; nothing after it should
-start until its tests pass."* Nothing in this directory handles HTTP, auth or a
-provider yet, on purpose.
+start until its tests pass."* It was built first for that reason, and
+everything since calls into it rather than around it.
+
+198 tests pass. One runtime dependency (`pg`), no build step, no transpiler.
 
 ## Running it
 
@@ -19,7 +22,22 @@ cp .env.example .env
 npm install
 DATABASE_URL=postgres://localhost:5432/wallet_dev  npm run migrate
 DATABASE_URL=postgres://localhost:5432/wallet_test npm run verify   # typecheck + migrate + test
+
+# the API, with sandbox providers standing in for the partners
+AUTH_TOKEN_SECRET=at-least-32-characters-of-local-secret \
+WEBHOOK_SECRET=local-webhook-secret PRIVACY_POLICY_VERSION=2026-01-01 \
+DATABASE_URL=postgres://localhost:5432/wallet_dev npm run start:sandbox
 ```
+
+`npm start` with no `PROVIDER_MODE` refuses to boot: no live partner adapter
+exists yet (`B-12.1` is still open), and a stub that pretended to be one is
+worse than a process that will not start. `AUTH_TOKEN_SECRET` has no default
+and must be at least 32 characters.
+
+To drive the running API the way a client does — sign up, verify a BVN, receive
+an inflow by webhook, spend it, read the ledger underneath — use
+`../skills-main/verify-wallet-api/` (`launch.sh`, `doctor.sh`,
+`journeys/*.sh`, `cleanup.sh`).
 
 `npm run verify` is what CI runs. The tests need a real PostgreSQL: the
 concurrency test exists to prove `SELECT ... FOR UPDATE` and passes trivially
@@ -37,12 +55,22 @@ against a mock.
 | `migrations/006_bills.sql` | `bill_orders`, the electricity token, and the requery schedule |
 | `migrations/007_transfers.sql` | `transfer_orders`, `name_enquiries`, `beneficiaries`, and the `fraud_settings` thresholds |
 | `migrations/008_catalog.sql` | `bill_catalog`, the short-TTL copy of the aggregator's lists |
+| `migrations/009_credentials.sql` | PIN and password hashes, their cost parameters, and the lockout counters |
+| `migrations/010_sessions.sql` | OTP challenges, sign-up tokens, devices, refresh-token families |
+| `migrations/011_transaction_device.sql` | `transactions.device_id` — what makes the new-device cap enforceable |
+| `migrations/012_kyc.sql` | `kyc_records`, append-only `consent_records`, the virtual-account request queue |
 | `src/money/kobo.ts` | Integer kobo, parsing, `formatNaira` |
 | `src/ledger/postingRules.ts` | The posting rules from handoff §5.3, as data |
 | `src/ledger/ledgerService.ts` | `postTransaction` — the one function every money movement goes through |
 | `src/ledger/limits.ts` | Tier limit arithmetic, read from configuration |
 | `src/providers/types.ts` | Provider-agnostic ports; nothing above this file names a partner |
-| `src/providers/requery.ts` | The 1/5/15/60 back-off, shared by bills and transfers |
+| `src/providers/requery.ts` | The 1/5/15/60 back-off, and "a thrown call means unknown" |
+| `src/auth/hashing.ts` | scrypt, with the cost parameters stored per hash |
+| `src/auth/credentials.ts` | The PIN and password: setting, verifying, the lockout |
+| `src/auth/otp.ts` | Six digits, five minutes, three resends, rate-limited by phone and IP |
+| `src/auth/tokens.ts` | Access tokens, rotating refresh tokens, reuse detection, revocation |
+| `src/auth/devices.ts` | Device records and the new-device spending cap |
+| `src/auth/signup.ts` | Sign-up, login, new-device confirmation, credential changes |
 | `src/fraud/settings.ts` | Fraud thresholds, read from the database so they change without a deploy |
 | `src/webhooks/signature.ts` | HMAC verification over the raw body, constant-time |
 | `src/webhooks/receiver.ts` | Verify, store, acknowledge — no processing in the request path |
@@ -56,11 +84,44 @@ against a mock.
 | `src/bills/catalog.ts` | The catalogue, cached with a short TTL; serves stale rather than nothing |
 | `src/bills/verify.ts` | Resolving a meter or smartcard to a customer name before purchase |
 | `src/transactions/history.ts` | Paginated history and receipt data — the read side |
+| `src/kyc/identity.ts` | BVN/NIN verification; the comparison the registry's values never leave |
+| `src/accounts/provisioning.ts` | The virtual-account queue and its back-off |
+| `src/profile/me.ts` | `/me` and `/wallet`: limits as data, balance from entries |
+| `src/http/envelope.ts` | The one error envelope, and the code → status table |
+| `src/http/router.ts` | A decorator-free router: request id, body cap, `Idempotency-Key` |
+| `src/http/routes.ts` | The endpoints. Each one reads a request, calls one action, shapes a reply |
+| `src/http/server.ts` | The server and the worker loops |
+| `src/providers/sandbox.ts` | Deterministic stand-ins for every partner; refuses to exist in production |
+| `src/main.ts` | Entry point: required configuration, listen, drain on a signal |
 | `src/db/` | Pool, `withTransaction`, migration runner |
 
-The split follows `skills-main/code-structure`: this is the service layer, which
-owns the reusable *how*. The actions that own the *why/when* — buy airtime, send
-a transfer, credit an inflow — arrive in Phases 2–3 and call `postTransaction`.
+The split follows `skills-main/code-structure`: `src/ledger`, `src/money`,
+`src/auth` and `src/providers` are the service layer, which owns the reusable
+*how*; `src/bills`, `src/transfers`, `src/kyc`, `src/accounts` and the workers
+are the actions, which own the *why and when* and call `postTransaction`. The
+HTTP layer is the thinnest part on purpose: a route reads a request, calls one
+action, and shapes the reply. No money rule lives above `src/http`.
+
+## The endpoints
+
+Every write needs an `Idempotency-Key`; every authenticated route needs
+`Authorization: Bearer <access token>`. Errors are always
+`{"error":{"code","message","details"}}` — the code is the contract, the
+message is for staff.
+
+| Route | What it does |
+|---|---|
+| `POST /auth/otp/send` · `/auth/otp/verify` | Sign-up OTP, then a sign-up token |
+| `POST /auth/register` · `/auth/login` · `/auth/device/confirm` · `/auth/refresh` | Sessions and device binding |
+| `POST /kyc/bvn` | Tier 1 verification |
+| `GET /me` · `GET /wallet` · `GET /devices` | Profile, limits, balance, account number |
+| `POST /me/pin` · `/me/password` | Credential changes; both end every session |
+| `POST /wallet/account` | Re-request a virtual account after a failure |
+| `GET /transactions` · `GET /transactions/:id` | History (keyset paging) and receipts |
+| `GET /bills/catalog` · `POST /bills/verify` · `POST /bills/purchase` | Bills |
+| `GET /banks` · `POST /transfers/name-enquiry` · `POST /transfers` · `POST /transfers/:id/cancel` | Transfers out |
+| `GET /beneficiaries` · `POST /beneficiaries` | Saved recipients |
+| `POST /webhooks/:provider` | The partner's webhook; verified over the raw bytes |
 
 ## The §10.1 test suite
 
@@ -126,8 +187,70 @@ a transfer, credit an inflow — arrive in Phases 2–3 and call `postTransactio
   arrive at that same end is exactly where `OFFSET` skips rows between pages.
 - A receipt is scoped to its owner inside the query. "Not found" and "not yours"
   are indistinguishable, so no one can probe which references exist.
+- **A wallet debit cannot be posted without a verified PIN.** `postTransaction`
+  requires a `PinVerification`, which only `verifyPin` can produce, so a new
+  money path cannot compile without one. A debit with no user present needs a
+  named waiver, which is written to the transaction's metadata.
+- The PIN attempt counter is written in its own transaction. Inside the money
+  transaction, throwing `PIN_INVALID` would roll the increment back with the
+  failed debit and the lockout would never engage.
+- A wrong password does not lock the PIN. Separate counters, because the two are
+  typed at different rates by different threats.
+- Weak PINs are rejected server-side: four digits, not all the same, not a run.
+  A server that accepts `0000` has made the PIN decorative.
+- OTP codes are hashed at rest, single-use, and replaced rather than added to on
+  resend. Two live codes would double the guessing surface for no benefit.
+- A wrong OTP's attempt count is written in its own transaction, like the PIN's.
+  Inside the caller's, the count would roll back with the rejection and a
+  six-digit code would be guessable without limit.
+- A reused refresh token ends the whole family, and that revocation is committed
+  before the rejection is thrown — otherwise it rolls back and the copied token
+  keeps working.
+- A credential change ends sessions immediately. Revoking the refresh rows alone
+  would leave a stolen access token working for up to fifteen more minutes, so
+  `users.sessions_valid_from` moves forward and older tokens are refused.
+- A login from an unfamiliar device gets an OTP, not a session. Its debits are
+  then capped for 24 hours — enforceable only because every debit records its
+  device.
+- The device comes from the PIN proof, not a separate argument, so a new money
+  path cannot apply the PIN and skip the device cap.
+- A login tells a wrong password and an unknown number apart to nobody. Same
+  code, same message.
+- A KYC mismatch returns one code and one message, whatever disagreed. The
+  per-field verdict is written to `kyc_records.match_summary` for staff. An API
+  that said which field was wrong would be an identity-lookup oracle for anyone
+  holding a stolen BVN.
+- The consent record and the mismatch record are written in their own
+  transactions. In the request's, the rejection would roll both back — so the
+  consent that authorised the lookup and the evidence staff need would both
+  disappear at exactly the moment they matter.
+- Verification grants the tier and queues the account number in one
+  transaction, and the account number is created by a worker. A partner outage
+  delays an account number; it cannot un-verify a user or strand them verified
+  with no request queued.
+- Identifiers are masked everywhere, admin included: `221****8901`.
+- `kyc_records.encrypted_payload` is left NULL rather than filled with
+  reversible encoding. B-4.10 needs a managed key service; a column that lies
+  about being encrypted is worse than an empty one.
+- A provider's exception message never becomes the client's error message. It
+  is attached as the error's `cause`, which is logged and never serialised —
+  the message could carry an endpoint, a payload or our own credentials.
+- Every write endpoint requires an `Idempotency-Key`, declared per route rather
+  than inferred from the method. A server-generated key would make every retry
+  a second payment.
+- The webhook signature is verified over the bytes as they arrived. A
+  re-serialised body is a different string, so a valid event would look forged.
+- An unexpected throw becomes a bare 500 with a reference. Nothing from a
+  provider payload or a SQL error crosses the boundary.
 
 ## Deviations from the spec, on purpose
+
+**scrypt, not Argon2id.** `B-7.8` proposes Argon2id and is itself marked
+`[ASSUMPTION]`. Argon2id is the better algorithm, but every Node implementation
+is a native module — this backend's first compiled dependency and first build
+step. scrypt is memory-hard, in the standard library, and the usual second
+recommendation. Parameters (N = 2^17, r = 8, p = 1) are stored per hash, so
+moving to Argon2id later is a rehash on next use rather than a migration.
 
 **No Redis or BullMQ yet.** The handoff picks Redis + BullMQ for the queue
 (§4). The worker instead claims straight from `webhook_events` with
@@ -135,10 +258,21 @@ a transfer, credit an inflow — arrive in Phases 2–3 and call `postTransactio
 no extra infrastructure to test. BullMQ can drive the same functions later
 without the logic changing. Flagged as a deviation, not a decision.
 
-**No HTTP layer yet.** `receiveWebhook` is a function, not a controller. A
-NestJS controller in Phase 1 calls it and maps the outcome to a status code;
-the rule that the request path does no work lives in the function, not the
-route.
+**A decorator-free HTTP layer, not NestJS.** `B-1.1` picks NestJS. NestJS
+declares controllers with decorators, which need `emitDecoratorMetadata`, which
+Node's type-stripping mode does not support — so adopting it means adding a
+transpiler and a build step to a backend that has neither. The router in
+`src/http/router.ts` is about 200 lines and provides what a money API cannot
+forget per route: the single envelope, the `Idempotency-Key` requirement, a
+request id, and a body cap. Every money rule lives below it, in code that knows
+nothing about HTTP, so moving to NestJS later means rewriting that file and
+nothing else.
+
+**Sandbox providers, because no partner is chosen.** `B-12.1` is open, so
+`src/providers/sandbox.ts` stands in for all five partners. It is deterministic
+(the last digit of a reference decides success, failure or no answer), it never
+reaches the network, and it throws if `NODE_ENV=production`. Nothing it does
+proves a real partner's payload shapes, header names or idempotency behaviour.
 
 ## Open questions this code is waiting on
 
@@ -156,6 +290,9 @@ route.
   about the recipient's bank. `BENEFICIARY_COOLING_OFF` is in the list but is
   not an error here: a held transfer is accepted, and returns state
   `cooling_off` with the time it will go, which is more than a code carries.
+- `B-6.65` — the password policy. A length floor of 8 is enforced; nothing else,
+  until the policy is agreed. Weak-PIN rejection *is* server-enforced, which is
+  the other half of that question.
 - `B-6.62` — receipt as JSON from `GET /transactions/{id}` or a server-rendered
   PDF. `getReceipt` returns the data either answer needs, so this is not
   blocking, but the mobile team is waiting on the decision (M-12.3).

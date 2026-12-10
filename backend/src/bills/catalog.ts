@@ -54,8 +54,8 @@ export async function readCatalog(
     // reported, so the client can say so rather than pretend.
     if (cached) return cached;
     throw new MoneyError("BILLER_UNAVAILABLE",
-      error instanceof Error ? error.message : String(error),
-      { service, biller: biller ?? null });
+      "the biller did not answer; please try again shortly",
+      { service, biller: biller ?? null }, { cause: error });
   }
 
   // An aggregator that answers with nothing has told us something is wrong on

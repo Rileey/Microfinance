@@ -49,8 +49,8 @@ export async function verifyBillCustomer(
     // The aggregator being down is not the same as the meter being wrong, and
     // the client shows different copy for each (B-6.67).
     throw new MoneyError("BILLER_UNAVAILABLE",
-      error instanceof Error ? error.message : String(error),
-      { service, biller });
+      "the biller did not answer; please try again shortly",
+      { service, biller }, { cause: error });
   }
 
   if (!lookup.found || !lookup.customerName) {
