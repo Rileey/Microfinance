@@ -85,11 +85,18 @@ export class ApiError extends Error {
   readonly details: Record<string, number | string | null>;
   /** The server's reference for a 500, for support to quote. */
   readonly reference: string | undefined;
+  /**
+   * The access token this call used, on a 401. It lets the session manager
+   * tell "my token expired" from "someone else already refreshed while I was
+   * in flight", which is the difference between one rotation and six (M-9.5).
+   */
+  readonly spentToken: string | undefined;
 
   constructor(args: {
     code: string; status: number;
     details?: Record<string, number | string | null>;
     reference?: string | undefined;
+    spentToken?: string | undefined;
   }) {
     super(messages[args.code] ?? FALLBACK);
     this.name = "ApiError";
@@ -97,6 +104,7 @@ export class ApiError extends Error {
     this.status = args.status;
     this.details = args.details ?? {};
     this.reference = args.reference;
+    this.spentToken = args.spentToken;
   }
 }
 

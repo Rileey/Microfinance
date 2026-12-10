@@ -20,7 +20,6 @@
  * same reason (DEVOPS D-7.11).
  */
 import { apiBaseUrl, timeoutMs } from "./config";
-import { deviceFingerprint } from "./device";
 import { ApiError, ConfigurationError, OfflineError, UnknownOutcomeError } from "./errors";
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
@@ -34,8 +33,6 @@ export interface RequestOptions {
    * same one for every retry of that intent.
    */
   readonly idempotencyKey?: string;
-  /** M-2.20. Set on the auth endpoints that bind a session to a device. */
-  readonly withDeviceFingerprint?: boolean;
   /** Lets a screen abort on unmount. */
   readonly signal?: AbortSignal;
 }
@@ -52,7 +49,39 @@ export function setAccessTokenProvider(provider: () => Promise<string | undefine
   accessToken = provider;
 }
 
+/**
+ * M-2.25: a 401 gets **one** refresh and **one** retry, then the session ends
+ * and the app routes to sign-in. Never a loop.
+ *
+ * The handler is given the access token the failed call used, so it can tell a
+ * token that genuinely expired from one that another call already replaced --
+ * and it returns the token to retry with, or `null` when the session is over.
+ * Supplied by `auth/session.ts`; absent until it loads, which is correct for
+ * an app that has not signed anyone in.
+ */
+let onUnauthorized: (spentToken?: string) => Promise<string | null> = async () => null;
+
+export function setUnauthorizedHandler(
+  handler: (spentToken?: string) => Promise<string | null>,
+): void {
+  onUnauthorized = handler;
+}
+
 async function request<T>(method: Method, path: string, options: RequestOptions = {}): Promise<T> {
+  try {
+    return await attempt<T>(method, path, options);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error;
+
+    // M-2.25. The same idempotency key goes out again, so a write that the
+    // server had already accepted before the token expired is not repeated.
+    const refreshed = await onUnauthorized(error.spentToken);
+    if (refreshed === null) throw error;
+    return attempt<T>(method, path, options);
+  }
+}
+
+async function attempt<T>(method: Method, path: string, options: RequestOptions): Promise<T> {
   if (apiBaseUrl === null) throw new ConfigurationError();
 
   const isWrite = method !== "GET";
@@ -63,10 +92,6 @@ async function request<T>(method: Method, path: string, options: RequestOptions 
 
   const token = await accessToken();
   if (token) headers.authorization = `Bearer ${token}`;
-
-  if (options.withDeviceFingerprint) {
-    headers["x-device-fingerprint"] = await deviceFingerprint();
-  }
 
   const timeout = AbortSignal.timeout(isWrite ? timeoutMs.write : timeoutMs.read);
   const signal = options.signal
@@ -105,6 +130,7 @@ async function request<T>(method: Method, path: string, options: RequestOptions 
       status: response.status,
       details: (envelope?.details ?? {}) as Record<string, number | string | null>,
       reference: typeof envelope?.reference === "string" ? envelope.reference : undefined,
+      spentToken: token,
     });
   }
 

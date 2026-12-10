@@ -6,10 +6,24 @@
  * is added here speculatively -- a tab with no screen behind it is a promise
  * the app has not kept.
  */
-import { Tabs } from "expo-router";
+import { Redirect, Tabs } from "expo-router";
 import Feather from "@expo/vector-icons/Feather";
 import type { ComponentProps } from "react";
+import { ActivityIndicator, View } from "react-native";
+import { useSession } from "../../auth/SessionProvider";
 import { color, control } from "../../theme/theme";
+
+/** While the Keychain is read. Brief, and never a blank white screen. */
+function Splash() {
+  return (
+    <View style={{
+      flex: 1, alignItems: "center", justifyContent: "center",
+      backgroundColor: color.surface,
+    }}>
+      <ActivityIndicator color={color.text} />
+    </View>
+  );
+}
 
 /**
  * The tab glyph. The selected tab is told apart by the text colour the theme
@@ -25,6 +39,14 @@ function TabIcon({ name, focused }: {
 }
 
 export default function TabLayout() {
+  const { status } = useSession();
+
+  // The guard. Everything behind the tabs needs a session, so it is checked
+  // once here rather than on each screen -- a screen that forgets is a screen
+  // that shows a logged-out user someone else's empty wallet.
+  if (status === "loading") return <Splash />;
+  if (status === "signedOut") return <Redirect href="/sign-in" />;
+
   return (
     <Tabs
       screenOptions={{
