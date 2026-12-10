@@ -196,6 +196,25 @@ describe("the HTTP layer", () => {
     assert.deepEqual(history.body.entries, []);
   });
 
+  it("refuses an unreadable date instead of failing in the database", async () => {
+    const { token } = await signUp("+2348030000099");
+
+    // `new Date("garbage")` is an Invalid Date; handing one to Postgres gave
+    // a 500 for what is plainly a malformed request.
+    for (const query of ["from=garbage", "to=garbage", "from=2026-13-45"]) {
+      const answer = await call("GET", `/transactions?${query}`, { token });
+      assert.equal(answer.status, 400, query);
+      assert.equal((answer.body.error as { code: string }).code, "INVALID_DATE", query);
+    }
+
+    // An empty value is "not asked for", not "asked for nonsense".
+    const empty = await call("GET", "/transactions?from=", { token });
+    assert.equal(empty.status, 200);
+
+    const good = await call("GET", "/transactions?from=2026-01-01T00:00:00Z", { token });
+    assert.equal(good.status, 200);
+  });
+
   it("never returns the OTP code in a response", async () => {
     const sent = await call("POST", "/auth/otp/send",
       { body: { phone: "+2348030000002" } });

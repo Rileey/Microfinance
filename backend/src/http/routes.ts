@@ -73,6 +73,21 @@ function amount(context: RequestContext, field = "amountKobo"): Kobo {
   return kobo(value);
 }
 
+/**
+ * A date from the query string. `new Date("garbage")` is an Invalid Date, and
+ * handing one to Postgres is a 500 for what is plainly a bad request: the
+ * client asked for something malformed and deserves to be told so.
+ */
+function queryDate(context: RequestContext, field: string): Date | undefined {
+  const raw = context.query.get(field);
+  if (raw === null || raw === "") return undefined;
+  const value = new Date(raw);
+  if (Number.isNaN(value.getTime())) {
+    throw new BadRequest("INVALID_DATE", `${field} is not a date`);
+  }
+  return value;
+}
+
 const service = (value: string): BillService => {
   if (!["airtime", "data", "electricity", "tv"].includes(value)) {
     throw new BadRequest("INVALID_SERVICE", "unknown bill service");
@@ -274,9 +289,8 @@ export function buildRouter(deps: Dependencies): Router {
             ? Number(context.query.get("limit")) : undefined,
           cursor: context.query.get("cursor") ?? undefined,
           type: context.query.get("type") ?? undefined,
-          from: context.query.has("from")
-            ? new Date(context.query.get("from")!) : undefined,
-          to: context.query.has("to") ? new Date(context.query.get("to")!) : undefined,
+          from: queryDate(context, "from"),
+          to: queryDate(context, "to"),
         });
         return { body: page };
       },

@@ -17,7 +17,9 @@ import { messageFor } from "../../api/errors";
 import { Button } from "../../components/Button";
 import { EmptyState, ErrorState, LoadingState } from "../../components/states";
 import { ListRow } from "../../components/ListRow";
+import { OptionGroup } from "../../components/OptionGroup";
 import { transactionLabel, transactionMoment } from "../../transactions/describe";
+import { emptyFor, kinds, periods, queryFor } from "../../transactions/filters";
 import { StatusBadge } from "../../components/StatusBadge";
 import { Text } from "../../components/Text";
 import { formatNaira } from "../../money/naira";
@@ -33,13 +35,25 @@ export default function History() {
   const [error, setError] = useState<unknown>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [kind, setKind] = useState("");
+  const [period, setPeriod] = useState("all");
 
-  const load = useCallback(async (mode: "first" | "refresh" | "more") => {
+  const load = useCallback(async (
+    mode: "first" | "refresh" | "more",
+    // The filters are passed in rather than read from state: changing one
+    // starts a load in the same tick, before the new state is visible here.
+    narrowing: { kind: string; period: string },
+  ) => {
     if (mode === "refresh") setRefreshing(true);
     if (mode === "more") setLoadingMore(true);
     try {
-      const page = await getTransactions(
-        mode === "more" && cursor ? { cursor } : {});
+      const query = queryFor(narrowing.kind, narrowing.period);
+      const page = await getTransactions({
+        ...query,
+        // A cursor belongs to the filter it was issued under, so changing a
+        // filter always starts again from the top.
+        ...(mode === "more" && cursor ? { cursor } : {}),
+      });
       setEntries((current) => mode === "more" ? [...current, ...page.entries] : [...page.entries]);
       setCursor(page.nextCursor);
       setStatus("ready");
@@ -54,16 +68,27 @@ export default function History() {
   }, [cursor]);
 
   useFocusEffect(useCallback(() => {
-    void load("first");
+    void load("first", { kind: "", period: "all" });
     // Deliberately once per focus, not on every `load` identity change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []));
+
+  /** Changing a filter clears the list and the cursor, then reloads. */
+  const narrow = (next: { kind?: string; period?: string }): void => {
+    const chosen = { kind: next.kind ?? kind, period: next.period ?? period };
+    setKind(chosen.kind);
+    setPeriod(chosen.period);
+    setEntries([]);
+    setCursor(null);
+    setStatus("loading");
+    void load("first", chosen);
+  };
 
   if (status === "loading") return <LoadingState label="Loading your history…" />;
   if (status === "error") {
     return (
       <View style={{ flex: 1, backgroundColor: color.surface, padding: space.md }}>
-        <ErrorState error={error} onRetry={() => { void load("first"); }} />
+        <ErrorState error={error} onRetry={() => { void load("first", { kind, period }); }} />
         <Text variant="caption" tone="secondary" style={{ textAlign: "center" }}>
           {messageFor(error)}
         </Text>
@@ -82,20 +107,31 @@ export default function History() {
       data={entries}
       keyExtractor={(item) => item.id}
       ListHeaderComponent={
-        <Text variant="title" style={{ paddingTop: space.lg, paddingBottom: space.sm }}>
-          History
-        </Text>
+        <View style={{ paddingTop: space.lg, paddingBottom: space.sm, gap: space.sm }}>
+          <Text variant="title">History</Text>
+          <OptionGroup layout="row" options={kinds} selected={kind}
+            onSelect={(code) => { narrow({ kind: code }); }} />
+          <OptionGroup layout="row" options={periods} selected={period}
+            onSelect={(code) => { narrow({ period: code }); }} />
+        </View>
       }
       ListEmptyComponent={
-        <EmptyState
-          title="No transactions yet"
-          action="Fund your wallet using the account number on Home."
-        />
+        kind === "" && period === "all" ? (
+          <EmptyState
+            title="No transactions yet"
+            action="Fund your wallet using the account number on Home."
+          />
+        ) : (
+          <EmptyState
+            title={emptyFor(kind, period)}
+            action="Try a different filter."
+          />
+        )
       }
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
-          onRefresh={() => { void load("refresh"); }}
+          onRefresh={() => { void load("refresh", { kind, period }); }}
           tintColor={color.text}
         />
       }
@@ -118,7 +154,7 @@ export default function History() {
             variant="secondary"
             busy={loadingMore}
             style={{ marginTop: space.md }}
-            onPress={() => { void load("more"); }}
+            onPress={() => { void load("more", { kind, period }); }}
           />
         ),
       } : {})}

@@ -29,12 +29,27 @@ export interface TransactionPage {
 }
 
 export const getTransactions = (
-  options: { cursor?: string | undefined; limit?: number } = {},
+  options: {
+    cursor?: string | undefined;
+    limit?: number;
+    /**
+     * One exact server type, such as `bills.airtime`. The server matches it
+     * with `=`, not a prefix, so there is no way to ask for "all bills" in a
+     * single request — the filter options name one type each.
+     */
+    type?: string | undefined;
+    /** ISO-8601. The server refuses anything it cannot read, with 400. */
+    from?: string | undefined;
+    to?: string | undefined;
+  } = {},
   signal?: AbortSignal,
 ): Promise<TransactionPage> => {
   const query = new URLSearchParams();
   query.set("limit", String(options.limit ?? 20));
   if (options.cursor) query.set("cursor", options.cursor);
+  if (options.type) query.set("type", options.type);
+  if (options.from) query.set("from", options.from);
+  if (options.to) query.set("to", options.to);
   return api.get<TransactionPage>(`/transactions?${query.toString()}`,
     signal ? { signal } : {});
 };
