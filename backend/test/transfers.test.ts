@@ -28,6 +28,7 @@ import {
 import {
   runCoolingOffDispatcher, runTransfersRequeryWorker, stuckPendingTransfers,
 } from "../src/workers/transfersWorker.ts";
+import { recordDevice, trustDevice } from "../src/auth/devices.ts";
 import { createUser, fundWallet, naira, resetDatabase, TEST_PIN, uuid } from "./helpers.ts";
 import { FakeTransfersProvider } from "./fakeTransfers.ts";
 
@@ -35,6 +36,8 @@ let partner: FakeTransfersProvider;
 
 const BANK = "058";
 const ACCOUNT = "0123456789";
+/** A second destination, for the cases that need two of them. */
+const OTHER_ACCOUNT = "0123456780";
 
 before(async () => { await migrate(); });
 beforeEach(async () => {
@@ -567,4 +570,99 @@ describe("B-6.31 saved beneficiaries", () => {
     const result = await sendTransfer(partner, await command(userId, naira(60_000)));
     assert.equal(result.state, "cooling_off");
   });
+});
+
+// --------------------------------------------- B-7.5 the new-device cap
+describe("B-7.5 the new-device cap on transfers", () => {
+  /** Register a device the way a login does, so it is as new as a real one. */
+  const deviceFor = (userId: string) =>
+    withTransaction(async (client) => {
+      const device = await recordDevice(client, userId, `device-${uuid()}`);
+      await trustDevice(client, userId, device.deviceId);
+      return device.deviceId;
+    });
+
+  it("refuses a transfer above the cap from a device registered minutes ago",
+    async () => {
+      const userId = await fundedUser();
+      const deviceId = await deviceFor(userId);
+
+      // ₦60,000 is over the ₦20,000 device cap *and* over the cooling-off
+      // threshold. Before this check existed, the hold was reached first, the
+      // order was accepted, and a worker dispatched it half an hour later with
+      // no device to check -- so the cap was skipped by going over it.
+      const attempt = { ...await command(userId, naira(60_000)), deviceId };
+      await assert.rejects(
+        () => sendTransfer(partner, attempt),
+        (error: Error & { code?: string }) => {
+          assert.equal(error.code, "NEW_DEVICE_CAP");
+          return true;
+        });
+
+      assert.equal(partner.transferCalls.length, 0);
+      assert.equal(await balanceOf(userId), naira(100_000));
+      const { rows } = await getPool().query<{ count: string }>(
+        `SELECT COUNT(*)::text AS count FROM transfer_orders WHERE user_id = $1`,
+        [userId]);
+      assert.equal(rows[0]!.count, "0", "nothing was accepted");
+      await ledgerIsSound();
+    });
+
+  it("lets a transfer within the cap through, and records the device on it",
+    async () => {
+      const userId = await fundedUser();
+      const deviceId = await deviceFor(userId);
+
+      const result = await sendTransfer(
+        partner, { ...await command(userId, naira(1_000)), deviceId });
+      assert.equal(result.state, "confirmed");
+
+      const { rows } = await getPool().query<{ device_id: string | null }>(
+        `SELECT device_id FROM transactions WHERE id = $1`, [result.transactionId]);
+      assert.equal(rows[0]!.device_id, deviceId,
+        "the debit records its device, which is what makes the cap countable");
+    });
+
+  it("carries the device through a cooling-off dispatch", async () => {
+    const userId = await fundedUser();
+    const deviceId = await deviceFor(userId);
+    // A threshold below the cap, so the transfer is held *and* within the cap:
+    // the only way to reach a dispatch from a new device at all.
+    await getPool().query(
+      `UPDATE fraud_settings SET value_kobo = $1
+        WHERE key = 'new_beneficiary_threshold_kobo'`, [naira(500)]);
+
+    const held = await sendTransfer(
+      partner, { ...await command(userId, naira(1_000)), deviceId });
+    assert.equal(held.state, "cooling_off");
+
+    const stored = await getPool().query<{ device_id: string | null }>(
+      `SELECT device_id FROM transfer_orders WHERE id = $1`, [held.orderId]);
+    assert.equal(stored.rows[0]!.device_id, deviceId,
+      "a held order remembers its device, or the cap cannot be applied later");
+
+    await endCoolingOff();
+    const [report] = await runCoolingOffDispatcher(partner);
+    assert.equal(report?.outcome, "confirmed");
+
+    const debit = await getPool().query<{ device_id: string | null }>(
+      `SELECT t.device_id FROM transactions t
+         JOIN transfer_orders o ON o.transaction_id = t.id
+        WHERE o.id = $1`, [held.orderId]);
+    assert.equal(debit.rows[0]!.device_id, deviceId,
+      "the dispatch debit is attributed to the device that accepted it");
+  });
+
+  it("counts what the device has already spent, not just this transfer",
+    async () => {
+      const userId = await fundedUser();
+      const deviceId = await deviceFor(userId);
+
+      // Two transfers, each under the cap, together over it. The second must be
+      // refused: a cap that only looked at one request would be no cap at all.
+      await sendTransfer(partner, { ...await command(userId, naira(15_000)), deviceId });
+      const second = { ...await command(userId, naira(15_000), OTHER_ACCOUNT), deviceId };
+      await assert.rejects(() => sendTransfer(partner, second), /device is new/);
+      await ledgerIsSound();
+    });
 });

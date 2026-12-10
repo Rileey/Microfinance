@@ -32,6 +32,8 @@ export interface PurchaseCommand {
   readonly idempotencyKey: string;
   /** B-6.18 / B-7.3: the PIN authorises the debit. No session bit stands in. */
   readonly pin: string;
+  /** The device making the request, from the session (B-7.5). */
+  readonly deviceId?: string | null | undefined;
 }
 
 export interface PurchaseOutcome {
@@ -62,7 +64,10 @@ export async function buyBill(
 
   // B-6.18: check the PIN before anything else. Its own transaction, so a wrong
   // PIN still counts against the lockout -- see auth/credentials.ts.
-  const pinVerification = await verifyPin(command.userId, command.pin);
+  // The device goes *into* the PIN proof, so the new-device cap (B-7.5) cannot
+  // be skipped by a caller that forgets to mention it.
+  const pinVerification = await verifyPin(
+    command.userId, command.pin, command.deviceId ?? null);
 
   const opened = await withTransaction(async (client) => {
     const posted = await postTransaction(client, {

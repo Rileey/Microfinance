@@ -56,6 +56,15 @@ export interface PostingParams {
    * quietly stops applying.
    */
   readonly pinPolicy?: { readonly waive: string } | undefined;
+  /**
+   * The device this debit is being made from, when it does not come with a
+   * PIN verification -- a cooling-off dispatch, half an hour after the user
+   * left. Supplying it can only add a check (the new-device cap), never remove
+   * one, so it is safe beside a `pinPolicy` waiver. A debit that carries a
+   * `pinVerification` takes the device from inside it instead, where it cannot
+   * be swapped for a friendlier one.
+   */
+  readonly deviceId?: string | null | undefined;
   /** Attach the posting to an existing transaction row instead of creating one. */
   readonly existingTransactionId?: string | undefined;
 }
@@ -221,7 +230,7 @@ export async function postTransaction(
       // B-7.5, checked here with the other debit rules so a new money path
       // cannot skip it. The device comes from the PIN proof, not from a
       // separate argument that could be left out.
-      const deviceId = params.pinVerification?.deviceId ?? null;
+      const deviceId = params.pinVerification?.deviceId ?? params.deviceId ?? null;
       if (deviceId) await assertWithinDeviceCap(client, deviceId, params.amountKobo);
 
       if (balanceBefore < params.amountKobo) {
@@ -260,7 +269,7 @@ export async function postTransaction(
        ...(params.limitPolicy ? { limit_waiver: params.limitPolicy.waive } : {}),
        ...(params.pinPolicy ? { pin_waiver: params.pinPolicy.waive } : {}),
        ...(params.pinVerification ? { pin_verification_id: params.pinVerification.id } : {}),
-     }), params.pinVerification?.deviceId ?? null],
+     }), params.pinVerification?.deviceId ?? params.deviceId ?? null],
   )).rows[0]!.id;
 
   // The pair, in one statement. The deferred constraint trigger from migration

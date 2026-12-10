@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { verifyPin, type PinVerification } from "../auth/credentials.ts";
+import { assertWithinDeviceCap } from "../auth/devices.ts";
 import { withTransaction } from "../db/pool.ts";
 import { loadFraudSettings } from "../fraud/settings.ts";
 import { MoneyError } from "../ledger/errors.ts";
@@ -37,6 +38,13 @@ export interface TransferCommand {
   readonly enquiryId: string;
   readonly idempotencyKey: string;
   readonly narration?: string | undefined;
+  /**
+   * The device making the request, from the session. Goes into the PIN proof,
+   * which is what makes the new-device cap (B-7.5) impossible to skip -- and is
+   * stored on a held order so the cap still applies when a worker dispatches it
+   * half an hour later.
+   */
+  readonly deviceId?: string | null | undefined;
   /** B-6.27 / B-7.3. */
   readonly pin: string;
 }
@@ -62,7 +70,8 @@ export async function sendTransfer(
 ): Promise<TransferOutcome> {
   // B-6.27 puts the PIN check with the limit and balance checks, before the
   // transfer is accepted at all -- not merely before the debit.
-  const pinVerification = await verifyPin(command.userId, command.pin);
+  const pinVerification = await verifyPin(
+    command.userId, command.pin, command.deviceId ?? null);
 
   const accepted = await withTransaction(async (client) => {
     const existing = await findByKey(client, command.userId, command.idempotencyKey);
@@ -83,6 +92,14 @@ export async function sendTransfer(
     // way and fail silently half an hour later.
     await assertAcceptable(client, command);
 
+    // B-7.5 at acceptance, not only at the debit. A held transfer is not
+    // debited for half an hour, so without this a new device's transfer would
+    // be accepted and the cap applied -- or not -- long after the user left.
+    if (pinVerification.deviceId) {
+      await assertWithinDeviceCap(
+        client, pinVerification.deviceId, command.amountKobo);
+    }
+
     const settings = await loadFraudSettings(client);
     const hold = command.amountKobo >= settings.newBeneficiaryThresholdKobo
       && (await isNewDestination(client, command));
@@ -97,6 +114,7 @@ export async function sendTransfer(
         state: "cooling_off",
         transactionId: null,
         dispatchAfterMinutes: settings.newBeneficiaryDelayMinutes,
+        deviceId: pinVerification.deviceId,
       });
       return { settled: await describe(client, held, false) };
     }
@@ -146,6 +164,10 @@ async function debitAndRecord(
     status: "pending",
     idempotencyKey: command.idempotencyKey,
     provider: provider.name,
+    // The device, when the debit has no PIN proof to carry it: a cooling-off
+    // dispatch. A live transfer's device travels inside the verification, which
+    // takes precedence in postTransaction.
+    deviceId: command.deviceId ?? null,
     ...auth,
     metadata: {
       bank_code: command.bankCode,
@@ -173,6 +195,7 @@ async function debitAndRecord(
     transactionId: posted.transactionId,
     requestId,
     provider: provider.name,
+    deviceId: command.deviceId ?? null,
   });
 }
 
@@ -304,6 +327,10 @@ export async function dispatchHeldOrder(
       enquiryId: "",            // already proved at acceptance
       idempotencyKey: order.idempotency_key,
       narration: order.narration ?? undefined,
+      // The device that accepted the transfer, so the new-device cap applies to
+      // this debit too. The user is not here to prove a PIN, but their device
+      // is still as new as it was.
+      deviceId: order.device_id,
     }, order.account_name, {
       pinPolicy: {
         waive: `PIN verified when transfer ${order.id} was accepted; `
@@ -391,6 +418,8 @@ export interface OrderRow {
   id: string;
   user_id: string;
   transaction_id: string | null;
+  /** The device whose session accepted this transfer (B-7.5). */
+  device_id: string | null;
   state: TransferState;
   amount_kobo: string;
   bank_code: string;
@@ -404,7 +433,7 @@ export interface OrderRow {
   last_error: string | null;
 }
 
-const ORDER_COLUMNS = `id, user_id, transaction_id, state::text AS state,
+const ORDER_COLUMNS = `id, user_id, transaction_id, device_id, state::text AS state,
   amount_kobo, bank_code, account_number, account_name, narration, request_id,
   idempotency_key, attempts, dispatch_after, last_error`;
 
@@ -418,21 +447,22 @@ async function insertOrder(
     requestId?: string;
     provider?: string;
     dispatchAfterMinutes?: number;
+    deviceId?: string | null;
   },
 ): Promise<OrderRow> {
   const { rows } = await client.query<OrderRow>(
     `INSERT INTO transfer_orders
        (user_id, transaction_id, state, amount_kobo, bank_code, account_number,
         account_name, narration, request_id, idempotency_key, provider,
-        dispatch_after, next_requery_at)
-     VALUES ($1, $2, $3::transfer_state, $4, $5, $6, $7, $8, $9, $10, $11,
-             CASE WHEN $12::int IS NULL THEN NULL
-                  ELSE now() + ($12 || ' minutes')::interval END,
+        device_id, dispatch_after, next_requery_at)
+     VALUES ($1, $2, $3::transfer_state, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+             CASE WHEN $13::int IS NULL THEN NULL
+                  ELSE now() + ($13 || ' minutes')::interval END,
              -- A dispatched order is made requeryable straight away, so a crash
              -- between the debit and the partner's answer leaves a transfer the
              -- worker will pick up rather than one stuck pending forever.
              CASE WHEN $3::transfer_state = 'dispatched'
-                  THEN now() + ($13 || ' minutes')::interval END)
+                  THEN now() + ($14 || ' minutes')::interval END)
      RETURNING ${ORDER_COLUMNS}`,
     [command.userId, opts.transactionId, opts.state, command.amountKobo,
      command.bankCode, command.accountNumber, accountName,
@@ -440,7 +470,7 @@ async function insertOrder(
      // A cooling-off order has no request_id yet: it is minted at dispatch, so
      // the partner is never called twice with the same reference by accident.
      opts.requestId ?? `HELD-${randomUUID()}`,
-     command.idempotencyKey, opts.provider ?? null,
+     command.idempotencyKey, opts.provider ?? null, opts.deviceId ?? null,
      opts.dispatchAfterMinutes ?? null, requeryDelayMinutes(0)]);
   return rows[0]!;
 }

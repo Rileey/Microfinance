@@ -23,6 +23,7 @@ import {
   runBillsRequeryWorker, stuckPendingPurchases,
 } from "../src/workers/billsRequeryWorker.ts";
 import { MAX_REQUERY_ATTEMPTS } from "../src/providers/requery.ts";
+import { recordDevice, trustDevice } from "../src/auth/devices.ts";
 import { createUser, fundWallet, naira, resetDatabase, TEST_PIN, uuid } from "./helpers.ts";
 import { FakeBillsProvider } from "./fakeBills.ts";
 
@@ -334,5 +335,34 @@ describe("the books stay straight across every outcome", () => {
       "one delivered purchase and one still pending");
     assert.deepEqual(await withTransaction(findUnbalancedTransactions), []);
     assert.deepEqual(await withTransaction(findBalanceMismatches), []);
+  });
+});
+
+// --------------------------------------------- B-7.5 the new-device cap
+describe("B-7.5 a purchase from a new device", () => {
+  it("is capped, and the cap counts what the device already spent", async () => {
+    const userId = await fundedUser(naira(50_000));
+    const deviceId = await withTransaction(async (client) => {
+      const device = await recordDevice(client, userId, `device-${uuid()}`);
+      await trustDevice(client, userId, device.deviceId);
+      return device.deviceId;
+    });
+
+    // Under the ₦20,000 cap: allowed, and the debit records its device.
+    const first = await buyBill(bills, { ...airtime(userId, naira(15_000)), deviceId });
+    assert.equal(first.status, "successful");
+    const { rows } = await getPool().query<{ device_id: string | null }>(
+      `SELECT device_id FROM transactions WHERE id = $1`, [first.transactionId]);
+    assert.equal(rows[0]!.device_id, deviceId);
+
+    // The second would take the device over the cap. A cap that looked only at
+    // one request would be no cap at all.
+    const second = { ...airtime(userId, naira(15_000)), deviceId };
+    await assert.rejects(() => buyBill(bills, second),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, "NEW_DEVICE_CAP");
+        return true;
+      });
+    assert.equal(await balanceOf(userId), naira(35_000), "nothing moved");
   });
 });
