@@ -19,10 +19,7 @@ import { postTransaction } from "../ledger/ledgerService.ts";
 import type {
   BillService, BillsProvider, PurchaseResult,
 } from "../providers/bills.ts";
-
-/** handoff 6.3.8: "requery the aggregator ... on a back-off schedule". */
-const REQUERY_BACKOFF_MINUTES = [1, 5, 15, 60] as const;
-export const MAX_REQUERY_ATTEMPTS = REQUERY_BACKOFF_MINUTES.length;
+import { requeryDelayMinutes } from "../providers/requery.ts";
 
 export interface PurchaseCommand {
   readonly userId: string;
@@ -74,11 +71,16 @@ export async function buyBill(
 
     if (!posted.replayed) {
       await client.query(
+        // next_requery_at is set here, not only when an answer comes back
+        // unknown: a crash between this commit and the aggregator's reply would
+        // otherwise leave a debited purchase that no worker ever looks at.
         `INSERT INTO bill_orders
-           (transaction_id, service, biller, customer_ref, request_id)
-         VALUES ($1, $2::bill_service, $3, $4, $5)`,
+           (transaction_id, service, biller, customer_ref, request_id,
+            next_requery_at)
+         VALUES ($1, $2::bill_service, $3, $4, $5,
+                 now() + ($6 || ' minutes')::interval)`,
         [posted.transactionId, command.service, command.biller,
-         command.customerRef, requestId]);
+         command.customerRef, requestId, requeryDelayMinutes(0)]);
     }
     return posted;
   });
@@ -139,6 +141,20 @@ export async function applyResult(
         WHERE transaction_id = $1`,
       [transactionId, result.token ?? null, result.providerStatus ?? null]);
 
+    // B-6.24: commission is income, posted when earned as bills_float ->
+    // fees_revenue. Its own transaction, not a leg of the user's: netting it
+    // off the purchase would make their receipt disagree with what they paid.
+    if (result.commissionKobo !== undefined && result.commissionKobo > 0) {
+      await postTransaction(client, {
+        rule: "bills_commission",
+        amountKobo: result.commissionKobo,
+        type: "bills.commission",
+        idempotencyKey: `commission:${requestId}`,
+        providerRef: result.providerRef,
+        metadata: { commission_for: transactionId },
+      });
+    }
+
     return {
       transactionId, reference: await referenceOf(client, transactionId),
       status: "successful", token: result.token, replayed: false,
@@ -196,11 +212,6 @@ export async function applyResult(
     transactionId, reference: await referenceOf(client, transactionId),
     status: "pending", reason: result.reason, replayed: false,
   };
-}
-
-export function requeryDelayMinutes(attemptsSoFar: number): number {
-  const index = Math.min(attemptsSoFar, REQUERY_BACKOFF_MINUTES.length - 1);
-  return REQUERY_BACKOFF_MINUTES[index]!;
 }
 
 async function referenceOf(client: PoolClient, transactionId: string): Promise<string> {

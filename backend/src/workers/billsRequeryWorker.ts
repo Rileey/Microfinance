@@ -11,9 +11,8 @@ import type { PoolClient } from "pg";
 import { withTransaction } from "../db/pool.ts";
 import { koboFromDb } from "../money/kobo.ts";
 import type { BillsProvider, PurchaseResult } from "../providers/bills.ts";
-import {
-  MAX_REQUERY_ATTEMPTS, applyResult, requeryDelayMinutes,
-} from "../bills/purchase.ts";
+import { applyResult } from "../bills/purchase.ts";
+import { MAX_REQUERY_ATTEMPTS, requeryDelayMinutes } from "../providers/requery.ts";
 
 export interface RequeryReport {
   readonly transactionId: string;

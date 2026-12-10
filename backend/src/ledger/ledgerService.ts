@@ -182,7 +182,7 @@ export async function postTransaction(
 
   // ---- policy checks, before anything is written ------------------------
   if (walletAccountId && params.userId) {
-    const status = await userStatus(client, params.userId);
+    const status = await readUserStatus(client, params.userId);
     // handoff 7.4: the freeze button stops all debits instantly. Checked inside
     // the locking transaction so a concurrent freeze cannot be raced (B-6.35).
     if (rule.debitsUserWallet && status.status === "frozen") {
@@ -263,7 +263,9 @@ export async function postTransaction(
   return result;
 }
 
-async function userStatus(
+/** Exported so the transfer path can run the same freeze and tier checks at
+ *  acceptance that `postTransaction` runs at the debit (B-6.27). */
+export async function readUserStatus(
   client: PoolClient, userId: string,
 ): Promise<{ status: string; kycTier: number }> {
   const { rows } = await client.query<{ status: string; kyc_tier: number }>(

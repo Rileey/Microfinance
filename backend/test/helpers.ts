@@ -37,6 +37,14 @@ export async function resetDatabase(): Promise<void> {
                    (3, 500000000::bigint, 500000000::bigint,  NULL::bigint))
            AS v(tier, single, daily, cap)
      WHERE tier_limits.tier = v.tier`);
+  // Fraud thresholds are configuration too (B-8.10), and a test that lowers
+  // one must not change what the next test is measuring.
+  await getPool().query(`
+    UPDATE fraud_settings SET value_kobo = v.kobo, value_int = v.int
+      FROM (VALUES ('new_beneficiary_threshold_kobo', 5000000::bigint, NULL::int),
+                   ('new_beneficiary_delay_minutes',  NULL::bigint,    30))
+           AS v(key, kobo, int)
+     WHERE fraud_settings.key = v.key`);
 }
 
 export async function createUser(

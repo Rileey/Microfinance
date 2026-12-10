@@ -17,11 +17,12 @@ import {
   findUnbalancedTransactions,
 } from "../src/ledger/ledgerService.ts";
 import {
-  MAX_REQUERY_ATTEMPTS, buyBill, requiresVerification,
+  buyBill, requiresVerification,
 } from "../src/bills/purchase.ts";
 import {
   runBillsRequeryWorker, stuckPendingPurchases,
 } from "../src/workers/billsRequeryWorker.ts";
+import { MAX_REQUERY_ATTEMPTS } from "../src/providers/requery.ts";
 import { createUser, fundWallet, naira, resetDatabase, uuid } from "./helpers.ts";
 import { FakeBillsProvider } from "./fakeBills.ts";
 

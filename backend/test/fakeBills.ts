@@ -4,11 +4,13 @@
  * (QA_TEST_SPEC Q-2.5).
  */
 import type {
-  BillService, BillsProvider, CustomerLookup, PurchaseRequest, PurchaseResult,
+  BillService, BillsProvider, CatalogEntry, CustomerLookup, PurchaseRequest,
+  PurchaseResult,
 } from "../src/providers/bills.ts";
+import type { Kobo } from "../src/money/kobo.ts";
 
 export type Behaviour =
-  | { kind: "success"; token?: string }
+  | { kind: "success"; token?: string; commissionKobo?: number }
   | { kind: "failure"; reason: string }
   | { kind: "timeout" }                      // throws, like a real socket timeout
   | { kind: "unclear"; reason: string };     // replies, but says "processing"
@@ -23,8 +25,21 @@ export class FakeBillsProvider implements BillsProvider {
   /** Customer lookup answer for electricity and TV. */
   lookup: CustomerLookup = { found: true, customerName: "ADAEZE OKONKWO" };
 
+  /** Catalogue answer. `null` makes `catalog` throw, like an aggregator down. */
+  catalogEntries: CatalogEntry[] | null = [
+    { code: "MTN", name: "MTN Nigeria" },
+    { code: "AIRTEL", name: "Airtel Nigeria" },
+  ];
+
   readonly purchaseCalls: PurchaseRequest[] = [];
   readonly requeryCalls: string[] = [];
+  readonly catalogCalls: Array<{ service: BillService; biller?: string | undefined }> = [];
+
+  async catalog(service: BillService, biller?: string): Promise<CatalogEntry[]> {
+    this.catalogCalls.push({ service, biller });
+    if (this.catalogEntries === null) throw new Error("aggregator unreachable");
+    return this.catalogEntries;
+  }
 
   async verifyCustomer(
     _service: BillService, _biller: string, _customerRef: string,
@@ -49,6 +64,7 @@ export class FakeBillsProvider implements BillsProvider {
           status: "successful",
           providerRef: `PRV-${requestId}`,
           token: behaviour.token,
+          commissionKobo: behaviour.commissionKobo as Kobo | undefined,
           providerStatus: "delivered",
         };
       case "failure":

@@ -23,7 +23,13 @@ export interface PurchaseRequest {
 export type PurchaseResult =
   /** The aggregator delivered. */
   | { readonly status: "successful"; readonly providerRef: string;
-      readonly token?: string | undefined; readonly providerStatus?: string | undefined }
+      readonly token?: string | undefined; readonly providerStatus?: string | undefined;
+      /**
+       * Commission the aggregator says it earned us on this purchase. B-6.24
+       * posts it separately rather than netting it off the purchase, so the
+       * user's transaction still reads as the amount they agreed to pay.
+       */
+      readonly commissionKobo?: Kobo | undefined }
   /**
    * The aggregator says it definitively did not deliver. Only this justifies a
    * refund (handoff 6.3.7).
@@ -36,6 +42,19 @@ export type PurchaseResult =
    */
   | { readonly status: "unknown"; readonly reason: string };
 
+/**
+ * One entry in a catalogue list: a network, a DisCo, a data plan, a TV bouquet.
+ * One shape for all four because the client renders them the same way -- a list
+ * of things with a name, sometimes a fixed price.
+ */
+export interface CatalogEntry {
+  readonly code: string;
+  readonly name: string;
+  /** Set for fixed-price items (a data plan, a bouquet); absent for billers. */
+  readonly amountKobo?: Kobo | undefined;
+  readonly description?: string | undefined;
+}
+
 export interface CustomerLookup {
   readonly found: boolean;
   readonly customerName?: string | undefined;
@@ -44,6 +63,12 @@ export interface CustomerLookup {
 
 export interface BillsProvider {
   readonly name: string;
+
+  /**
+   * B-6.16: the lists the client picks from. `biller` is set when asking for
+   * that biller's plans or bouquets, and absent when asking for the billers.
+   */
+  catalog(service: BillService, biller?: string): Promise<CatalogEntry[]>;
 
   /** handoff 6.3.2: electricity and TV are verified before purchase. */
   verifyCustomer(
